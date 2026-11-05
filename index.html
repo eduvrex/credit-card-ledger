@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CC Ledger</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="page-shell">
+
+      <header class="app-bar">
+        <p class="app-bar__brand">CC Ledger</p>
+        <div class="app-bar__end">
+          <p class="app-status" id="app-status" data-tone="ok">—</p>
+          <button class="button button--ghost" id="export-data" type="button">Export</button>
+          <button class="button button--ghost" id="load-demo" type="button">Demo</button>
+        </div>
+      </header>
+
+      <div class="metrics-row">
+        <div class="overview__grid" id="overview-grid"></div>
+        <div id="motivation-callout" class="motivation-callout" aria-live="polite"></div>
+      </div>
+
+      <div class="charts-row">
+        <div class="chart-panel">
+          <h2 class="section-title">Utilization by card</h2>
+          <div id="utilization-chart"></div>
+        </div>
+        <div class="chart-panel">
+          <h2 class="section-title">Payments — last 6 months</h2>
+          <div id="payments-chart"></div>
+        </div>
+      </div>
+
+      <main class="dashboard">
+
+        <div class="col col--main">
+
+          <section class="planner-section" id="planner-section">
+            <h2 class="section-title">Payment planner</h2>
+            <div class="planner-controls">
+	              <label class="planner-field">
+	                <span>Monthly budget</span>
+                <div class="planner-input-wrap">
+                  <span class="planner-affix">$</span>
+                  <input id="planner-budget" type="number" min="0" step="1" placeholder="500" />
+                </div>
+              </label>
+              <label class="planner-field">
+                <span>Target utilization</span>
+                <div class="planner-input-wrap">
+                  <input id="planner-target" type="number" min="1" max="100" step="1" value="30" />
+                  <span class="planner-affix planner-affix--right">%</span>
+                </div>
+              </label>
+	            </div>
+	            <div id="planner-result"></div>
+	            <div class="portfolio-lab">
+	              <div class="portfolio-lab__header">
+	                <h3 class="portfolio-lab__title">Portfolio payoff lab</h3>
+	                <p class="portfolio-lab__note">Uses the budget above as your monthly debt payment and compares whole-portfolio strategies.</p>
+	              </div>
+	              <div id="portfolio-simulator"></div>
+	            </div>
+	          </section>
+
+          <section>
+            <h2 class="section-title">Cards</h2>
+            <div id="card-list" class="card-list"></div>
+          </section>
+
+          <section>
+            <h2 class="section-title">Upcoming</h2>
+            <div id="agenda-list" class="agenda-list"></div>
+          </section>
+        </div>
+
+        <div class="col col--side">
+
+          <form class="editor editor--accent" id="payment-form">
+            <div class="editor__header">
+              <h3>Record payment</h3>
+            </div>
+            <label>
+              Card
+              <select id="payment-card" name="cardId" required></select>
+            </label>
+            <div id="payment-card-info" class="payment-card-info" aria-live="polite"></div>
+            <div class="editor__split">
+              <label>
+                Amount
+                <input id="payment-amount" name="amount" type="number" min="0.01" step="0.01" placeholder="75.00" required />
+              </label>
+              <label>
+                Date
+                <input id="payment-date" name="date" type="date" required />
+              </label>
+            </div>
+            <div class="quick-fills" id="quick-fills" hidden>
+              <button class="quick-fill" id="pay-min" type="button">Pay minimum</button>
+              <button class="quick-fill" id="pay-full" type="button">Pay full balance</button>
+            </div>
+            <label>
+              Note
+              <input id="payment-note" name="note" type="text" maxlength="60" placeholder="Autopay, extra payment..." />
+            </label>
+            <button class="button button--secondary button--block" type="submit">Save payment</button>
+          </form>
+
+          <form class="editor editor--fee" id="fee-form">
+            <div class="editor__header">
+              <h3>Add a fee or charge</h3>
+            </div>
+            <div class="editor__split">
+              <label>
+                Card
+                <select id="fee-card" name="cardId" required></select>
+              </label>
+              <label>
+                Type
+                <select id="fee-type" name="type">
+                  <option value="late_fee">Late fee</option>
+                  <option value="annual_fee">Annual fee</option>
+                  <option value="interest">Interest charge</option>
+                  <option value="other">Other charge</option>
+                </select>
+              </label>
+            </div>
+            <div class="editor__split">
+              <label>
+                Amount
+                <input id="fee-amount" name="amount" type="number" min="0.01" step="0.01" placeholder="39.00" required />
+              </label>
+              <label>
+                Date
+                <input id="fee-date" name="date" type="date" required />
+              </label>
+            </div>
+            <label>
+              Note
+              <input id="fee-note" name="note" type="text" maxlength="60" placeholder="Optional details..." />
+            </label>
+            <label class="toggle-label">
+              <input id="fee-adjust-balance" name="adjustBalance" type="checkbox" checked />
+              <span>Add to balance <span class="toggle-hint" id="fee-adjust-hint">(will increase card balance)</span></span>
+            </label>
+            <button class="button button--fee button--block" id="fee-submit" type="submit">Add fee to balance</button>
+          </form>
+
+          <form class="editor" id="card-form">
+            <div class="editor__header">
+              <h3>Add / edit card</h3>
+              <button class="text-button" id="cancel-edit" type="button" hidden>Cancel</button>
+            </div>
+            <input type="hidden" id="card-id" />
+            <label>
+              Card name
+              <input id="card-name" name="name" type="text" placeholder="Everyday Rewards Visa" required />
+            </label>
+            <label>
+              Issuer
+              <input id="card-issuer" name="issuer" type="text" placeholder="Chase, AmEx, Discover..." required />
+            </label>
+            <div class="editor__split">
+              <label>
+                Balance
+                <input id="card-balance" name="balance" type="number" min="0" step="0.01" placeholder="1250.00" required />
+              </label>
+              <label>
+                Minimum
+                <input id="card-minimum" name="minimum" type="number" min="0" step="0.01" placeholder="40.00" required />
+              </label>
+            </div>
+            <div class="editor__split">
+              <label>
+                Due day
+                <input id="card-due-day" name="dueDay" type="number" min="1" max="31" placeholder="18" required />
+              </label>
+              <label>
+                Credit limit
+                <input id="card-limit" name="limit" type="number" min="0" step="0.01" placeholder="5000.00" />
+              </label>
+            </div>
+            <label>
+              APR
+              <input id="card-apr" name="apr" type="number" min="0" step="0.01" placeholder="24.99" />
+            </label>
+            <button class="button button--primary button--block" type="submit">Save card</button>
+          </form>
+
+          <section>
+            <h2 class="section-title">Activity</h2>
+            <div id="activity-list" class="activity-list"></div>
+          </section>
+
+        </div>
+      </main>
+    </div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

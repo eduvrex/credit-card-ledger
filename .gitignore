@@ -1,0 +1,19 @@
+# Personal data: never commit a ledger or spreadsheet
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+*.xlsx
+*.csv
+
+# Secrets / local config
+.env*
+
+# Python
+__pycache__/
+*.pyc
+
+# OS / editor
+.DS_Store
+.claude/
