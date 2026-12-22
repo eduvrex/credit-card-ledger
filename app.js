@@ -518,30 +518,41 @@ function renderOverview() {
     .join("");
 }
 
-function renderMotivation() {
-  if (!els.motivationCallout) return;
-
-  if (state.cards.length === 0) {
-    els.motivationCallout.innerHTML = "";
-    return;
-  }
-
-  const totalBalance = state.cards.reduce((sum, c) => sum + Number(c.balance || 0), 0);
-  const totalLimit = state.cards.reduce((sum, c) => sum + Number(c.creditLimit || 0), 0);
-  if (totalLimit === 0) {
-    els.motivationCallout.innerHTML = "";
-    return;
-  }
+function getUtilizationGoals(cards) {
+  const totalBalance = cards.reduce((sum, card) => sum + Number(card.balance || 0), 0);
+  const totalLimit = cards.reduce((sum, card) => sum + Number(card.creditLimit || 0), 0);
+  if (totalLimit === 0) return null;
 
   const rawUtil = Math.round((totalBalance / totalLimit) * 100);
-  const totalToHealthy = state.cards.reduce((sum, card) => {
+  const totalToHealthy = cards.reduce((sum, card) => {
     if (!card.creditLimit) return sum;
     return sum + Math.max(0, Number(card.balance) - card.creditLimit * 0.30);
   }, 0);
-  const annualInterest = state.cards.reduce((sum, card) => {
+  const annualInterest = cards.reduce((sum, card) => {
     if (!card.apr || !card.balance) return sum;
     return sum + Number(card.balance) * Number(card.apr) / 100;
   }, 0);
+
+  const milestones = [90, 70, 50, 30].filter((t) => rawUtil > t);
+  const nextMilestone = milestones[milestones.length - 1];
+  const toNextMilestone = nextMilestone === undefined ? 0 : cards.reduce((sum, card) => {
+    if (!card.creditLimit) return sum;
+    return sum + Math.max(0, Number(card.balance) - card.creditLimit * (nextMilestone / 100));
+  }, 0);
+
+  return { rawUtil, totalToHealthy, annualInterest, nextMilestone, toNextMilestone };
+}
+
+function renderMotivation() {
+  if (!els.motivationCallout) return;
+
+  const goals = state.cards.length === 0 ? null : getUtilizationGoals(state.cards);
+  if (!goals) {
+    els.motivationCallout.innerHTML = "";
+    return;
+  }
+
+  const { rawUtil, totalToHealthy, annualInterest, nextMilestone, toNextMilestone } = goals;
 
   if (rawUtil <= 30) {
     els.motivationCallout.dataset.tone = "good";
@@ -554,13 +565,6 @@ function renderMotivation() {
     `;
     return;
   }
-
-  const milestones = [90, 70, 50, 30].filter((t) => rawUtil > t);
-  const nextMilestone = milestones[milestones.length - 1];
-  const toNextMilestone = state.cards.reduce((sum, card) => {
-    if (!card.creditLimit) return sum;
-    return sum + Math.max(0, Number(card.balance) - card.creditLimit * (nextMilestone / 100));
-  }, 0);
 
   const interestLine = annualInterest > 0
     ? `<span class="motivation__interest">Carrying this balance costs <strong>${formatCurrency(annualInterest / 12)}/month</strong> in interest — ${formatCurrency(annualInterest)}/year.</span>`
@@ -1021,7 +1025,7 @@ function buildHistoryPanelHTML(card) {
   return `<div class="panel-history-list">` + items.map((item) => {
     const dateStr = formatDate(new Date(item.date + "T00:00:00"));
     if (item._kind === "fee") {
-      const typeLabel = FEE_LABELS[item.type] || "Fee";
+      const typeLabel = feeTypeLabel(item.type);
       const adjNote = item.balanceAdjusted === false ? " · already in balance" : "";
       return `
         <div class="panel-history-item panel-history-item--fee">
@@ -1055,7 +1059,7 @@ function renderCards() {
     .map((card) => {
       const utilization = card.creditLimit ? Math.min(100, Math.round((card.balance / card.creditLimit) * 100)) : null;
       const days = daysBetween(todayAtMidnight(), card.nextDueDate);
-      const aprLabel = card.apr ? `${Number(card.apr).toFixed(2)}% APR` : "APR not set";
+      const aprLabel = formatAprLabel(card.apr);
       const dueFactClass = card.overdue ? "fact fact--overdue"
         : days <= 3 ? "fact fact--urgent"
         : days <= 10 ? "fact fact--soon"
@@ -1160,6 +1164,14 @@ const FEE_LABELS = {
   other: "Charge",
 };
 
+function feeTypeLabel(type) {
+  return FEE_LABELS[type] || "Fee";
+}
+
+function formatAprLabel(apr) {
+  return apr ? `${Number(apr).toFixed(2)}% APR` : "APR not set";
+}
+
 function renderActivity() {
   const allItems = [
     ...state.payments.map((p) => ({ ...p, _kind: "payment" })),
@@ -1177,7 +1189,7 @@ function renderActivity() {
     const dateStr = formatDate(new Date(`${item.date}T00:00:00`));
 
     if (item._kind === "fee") {
-      const typeLabel = FEE_LABELS[item.type] || "Fee";
+      const typeLabel = feeTypeLabel(item.type);
       const adjustedNote = item.balanceAdjusted === false ? " · already in balance" : "";
       const amountDisplay = item.balanceAdjusted === false
         ? `<span class="activity-item__amount activity-item__amount--fee activity-item__amount--nonadj">${formatCurrency(item.amount)}</span>`
@@ -1712,12 +1724,15 @@ if (typeof module !== "undefined" && module.exports) {
     escapeHtml,
     formatCurrency,
     formatMonthsToLabel,
+    feeTypeLabel,
+    formatAprLabel,
     formatPayoffMonth,
     getCyclePaymentTotal,
     getLastDueDate,
     getNextDueDate,
     getOutstandingMinimum,
     getPlannerUtilizationMilestones,
+    getUtilizationGoals,
     isCardOverdue,
     roundAmount,
     simulatePortfolioPayoff,
