@@ -72,3 +72,20 @@ describe("roundAmount", () => {
     assert.equal(app.roundAmount(19.99 * 3), 59.97);
   });
 });
+
+describe("payoff month labels", () => {
+  const day = (y, m, d) => new Date(y, m - 1, d);
+
+  test("adding one month to 31 January gives February, not March", () => {
+    // Bug: setMonth() on the 31st rolls over into the following month.
+    assert.equal(app.formatPayoffMonth(1, day(2027, 1, 31)), "February 2027");
+  });
+
+  test("adding months across the year boundary", () => {
+    assert.equal(app.formatPayoffMonth(13, day(2026, 12, 31)), "January 2028");
+  });
+
+  test("zero months is the current month", () => {
+    assert.equal(app.formatPayoffMonth(0, day(2026, 5, 31)), "May 2026");
+  });
+});

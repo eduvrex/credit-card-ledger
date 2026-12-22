@@ -703,9 +703,7 @@ function buildPayoffResultHTML(card) {
     return `<p class="panel-empty">Balance is already $0.</p>`;
   }
 
-  const payoffDate = new Date();
-  payoffDate.setMonth(payoffDate.getMonth() + result.months);
-  const payoffDateStr = payoffDate.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  const payoffDateStr = formatPayoffMonth(result.months);
   const yrs = Math.floor(result.months / 12);
   const mos = result.months % 12;
   const timeLabel = yrs > 0
@@ -904,9 +902,9 @@ function formatMonthsToLabel(months) {
     : `${mos} month${mos !== 1 ? "s" : ""}`;
 }
 
-function formatPayoffMonth(months) {
-  const payoffDate = new Date();
-  payoffDate.setMonth(payoffDate.getMonth() + months);
+// Build the target month from its first day. Calling setMonth() on the 31st would overflow into the next month.
+function formatPayoffMonth(months, from = new Date()) {
+  const payoffDate = new Date(from.getFullYear(), from.getMonth() + months, 1);
   return payoffDate.toLocaleDateString("en-US", { month: "long", year: "numeric" });
 }
 
