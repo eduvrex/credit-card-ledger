@@ -18,7 +18,7 @@ It is a single Python file using only the standard library, a SQLite database an
 
 - **Dashboard:** total balance, minimums due this cycle, combined utilization and monthly interest cost, with a callout showing how much to pay to reach the next utilization milestone (90 / 70 / 50 / 30%).
 - **Charts:** utilization per card against a 30% marker, and payments vs. fees for the last six months. Both are drawn as hand-built SVG with no chart library.
-- **Overdue detection:** a card is overdue when the payments logged since its last due date add up to less than its minimum. The "Mark current" button overrides this for the current cycle.
+- **Overdue detection:** a bill is overdue once its due date has passed without payments that add up to its minimum. Payments count whether they were made before or after the due date, as long as they fall after the previous due date. The "Mark current" button overrides this until the next due date.
 - **Payment planner:** splits a monthly budget across cards in priority order:
   1. overdue minimums
   2. minimums due within 4 weeks
@@ -27,7 +27,7 @@ It is a single Python file using only the standard library, a SQLite database an
   5. the highest-APR balance
 - **Portfolio payoff lab:** runs the budget month by month (for up to 50 years) under three strategies (Hybrid, Avalanche, Utilization-first) and compares time to payoff, total interest and 12-month utilization.
 - **Per-card payoff calculator:** months to payoff, payoff date, total interest and a balance curve for any monthly payment.
-- **Payments and fees:** logging a payment lowers the balance, and undoing it restores the balance. A fee can either be added to the balance or recorded only, for fees the statement balance already includes.
+- **Payments and fees:** logging a payment lowers the balance, and undoing it restores the balance. A payment can't be larger than the card's current balance, so an undo always restores the exact amount. A fee can either be added to the balance or recorded only, for fees the statement balance already includes.
 - **Export:** downloads the current ledger as a JSON snapshot.
 
 ## Running it
@@ -75,6 +75,19 @@ rm ledger.sqlite3        # or demo.sqlite3, or whatever --db pointed at
 
 To back up, copy the `.sqlite3` file somewhere safe. The **Export** button saves a JSON snapshot, but the app has no importer yet.
 
+## Running the tests
+
+Two suites, both with no dependencies beyond the interpreters:
+
+```bash
+python3 -m unittest -v   # server, database, API and static-file tests (Python 3.9+)
+node --test              # planner, payoff, due-date and display tests in app.js (Node 18+)
+```
+
+The Python tests give each test its own temporary database and start the real request handler on a free port on `127.0.0.1`, so `ledger.sqlite3` is never touched. The Node tests load `app.js` directly and pass dates in explicitly, so month-end, leap-year and year-boundary cases are checked for any day.
+
+GitHub Actions runs both suites on every push and pull request (`.github/workflows/ci.yml`), and starts the server with demo data to check that the page and the API respond.
+
 ## Data model
 
 SQLite with foreign keys enforced. Deleting a card also deletes its payments and fees.
@@ -100,7 +113,24 @@ The schema is created with `CREATE TABLE IF NOT EXISTS`. `migrate_db()` adds new
 
 ## API
 
-JSON over HTTP. Every successful write returns the full updated state, which is the same shape as `GET /api/state`, so the front end re-renders from a single source of truth. Errors come back as `{"error": "..."}` with status 400 or 404.
+JSON over HTTP. Every successful write returns the full updated state, which is the same shape as `GET /api/state`, so the front end re-renders from a single source of truth. Errors come back as `{"error": "..."}` with one of these statuses:
+
+| Status | When |
+| --- | --- |
+| `400` | Invalid JSON, a body that is not a JSON object, or a value that fails validation. The message names the field. |
+| `404` | An id that does not exist: `/api/cards/{id}`, `/api/payments/{id}`, `/api/fees/{id}`, or a `cardId` in the body. |
+| `413` | A request body over 64 KB. |
+| `500` | Something unexpected. The details go to the terminal, not to the browser. |
+
+### Validation rules
+
+- **Money** (balances, minimums, credit limits, payments, fees): a number or numeric text with at most two decimal places, no more than $100,000,000. Balances and minimums may be zero; payments and fees must be above zero. A payment can't exceed the card's current balance.
+- **APR:** 0 to 100, and zero is allowed. **Credit limit:** above zero when given.
+- **Due day:** a whole number from 1 to 31. Short months use their last day.
+- **Dates:** real calendar dates in `YYYY-MM-DD` form.
+- **Text:** card name and issuer up to 80 characters, notes up to 60. Names can't be blank or non-text.
+- **Fee type:** one of `late_fee`, `annual_fee`, `interest`, `other`. **`adjustBalance`:** `true` or `false`, defaulting to `true`.
+- **Card id** (when you supply one): 1 to 64 letters, digits, `-` or `_`.
 
 | Method | Path | Body | Effect |
 | --- | --- | --- | --- |
@@ -124,6 +154,8 @@ Static files are served from an allowlist (`/`, `/index.html`, `/app.js`, `/styl
 ├── index.html         # page layout and forms
 ├── app.js             # rendering, charts, planner and payoff simulations (vanilla JS, no build)
 ├── styles.css         # styling (system fonts, no external assets)
+├── tests/             # unittest (server, database, API, static files) and node:test (app.js)
+├── .github/workflows/ci.yml
 └── docs/
     └── screenshot.png
 ```
@@ -139,4 +171,4 @@ Static files are served from an allowlist (`/`, `/index.html`, `/app.js`, `/styl
 - Single user with no authentication. Don't expose it beyond localhost.
 - Balances are maintained by hand. There is no bank or statement import, and interest isn't accrued automatically on the stored balance.
 - Amounts are formatted as USD (`en-US`).
-- There is no automated test suite yet.
+- The tests cover the server and the planner, payoff and due-date logic. The page itself is checked by hand in a browser, not by an automated test.
