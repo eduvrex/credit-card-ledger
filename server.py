@@ -5,6 +5,7 @@ import datetime
 import json
 import os
 import re
+import socketserver
 import sqlite3
 import sys
 import traceback
@@ -639,6 +640,16 @@ def delete_fee(fee_id: str) -> None:
 
 # ── HTTP ────────────────────────────────────────────────────────────────────────
 
+class LedgerHTTPServer(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        # HTTPServer.server_bind() asks the resolver for this machine's name, which can take about
+        # 30 seconds on some networks before the server prints its address. The name is not used here.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = port
+
+
 def _reject_json_constant(name: str):
     # Python accepts NaN and Infinity by default, which are not valid JSON and would become NULL in SQLite.
     raise ValueError(f"Invalid constant {name}")
@@ -786,7 +797,7 @@ def main() -> None:
     if args.demo:
         print("Loaded demo data (existing cards, payments and fees were replaced).")
 
-    server = ThreadingHTTPServer((args.host, args.port), FinanceHandler)
+    server = LedgerHTTPServer((args.host, args.port), FinanceHandler)
     print(f"Serving Credit Card Ledger at http://{args.host}:{args.port}")
     print(f"SQLite database: {DB_PATH}")
     try:

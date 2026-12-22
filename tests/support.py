@@ -14,7 +14,6 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -74,7 +73,7 @@ class ServerTestCase(DatabaseTestCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.FinanceHandler)
+        self.httpd = server.LedgerHTTPServer(("127.0.0.1", 0), server.FinanceHandler)
         self.port = self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         self.thread.start()

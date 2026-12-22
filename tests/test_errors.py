@@ -101,3 +101,16 @@ class RawRequestTests(ServerTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StartupTests(unittest.TestCase):
+    def test_binding_the_port_does_not_look_up_the_machine_name(self):
+        # http.server calls socket.getfqdn() on every bind. On some networks that reverse-DNS lookup
+        # takes about 30 seconds, so the server looked hung before printing its address.
+        with mock.patch("socket.getfqdn", side_effect=AssertionError("reverse DNS lookup")):
+            httpd = server.LedgerHTTPServer(("127.0.0.1", 0), server.FinanceHandler)
+        try:
+            self.assertEqual(httpd.server_address[0], "127.0.0.1")
+            self.assertEqual(httpd.server_name, "127.0.0.1")
+        finally:
+            httpd.server_close()
