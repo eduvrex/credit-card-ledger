@@ -1581,6 +1581,21 @@ function getLastDueDate(dueDay, today = todayAtMidnight()) {
     : createDueDate(today.getFullYear(), today.getMonth() - 1, dueDay);
 }
 
+// The due date before `dueDate`. Each bill is covered by payments made after the date before it.
+function getPreviousDueDate(dueDay, dueDate) {
+  return createDueDate(dueDate.getFullYear(), dueDate.getMonth() - 1, dueDay);
+}
+
+// Payments on this card dated after `startExclusive` and up to and including `endInclusive`.
+function sumPaymentsBetween(card, payments, startExclusive, endInclusive) {
+  return roundAmount(payments.reduce((sum, payment) => {
+    if (payment.cardId !== card.id) return sum;
+    const paymentDate = new Date(payment.date + "T00:00:00");
+    if (paymentDate <= startExclusive || paymentDate > endInclusive) return sum;
+    return sum + Number(payment.amount || 0);
+  }, 0));
+}
+
 function isCardOverdue(card, payments = state.payments, today = todayAtMidnight()) {
   if (Number(card.balance) <= 0) return false;
   // Use the most recent due date that has already passed (could be last month's)
@@ -1591,21 +1606,19 @@ function isCardOverdue(card, payments = state.payments, today = todayAtMidnight(
     const cleared = new Date(card.overdueClearedThrough + "T00:00:00");
     if (cleared >= lastDue) return false;
   }
-  return getOutstandingMinimum(card, payments, today) > 0.009;
-}
-
-function getCyclePaymentTotal(card, payments = state.payments, today = todayAtMidnight()) {
-  const cycleStart = getLastDueDate(card.dueDay, today);
-  return roundAmount(payments.reduce((sum, payment) => {
-    if (payment.cardId !== card.id) return sum;
-    const paymentDate = new Date(payment.date + "T00:00:00");
-    if (paymentDate < cycleStart || paymentDate > today) return sum;
-    return sum + Number(payment.amount || 0);
-  }, 0));
+  // A payment made before the due date still counts for that bill once the date has passed.
+  const paid = sumPaymentsBetween(card, payments, getPreviousDueDate(card.dueDay, lastDue), today);
+  return roundAmount(Number(card.minimumPayment || 0) - paid) > 0.009;
 }
 
 function getOutstandingMinimum(card, payments = state.payments, today = todayAtMidnight()) {
-  return Math.max(0, roundAmount(Number(card.minimumPayment || 0) - getCyclePaymentTotal(card, payments, today)));
+  // While a bill is overdue, the amount owed is that bill's remaining minimum.
+  // Otherwise it is the next bill's minimum, less payments made since the last due date.
+  const billDueDate = isCardOverdue(card, payments, today)
+    ? getLastDueDate(card.dueDay, today)
+    : getNextDueDate(card.dueDay, today);
+  const paid = sumPaymentsBetween(card, payments, getPreviousDueDate(card.dueDay, billDueDate), today);
+  return Math.max(0, roundAmount(Number(card.minimumPayment || 0) - paid));
 }
 
 function createDueDate(year, monthIndex, dueDay) {
@@ -1727,7 +1740,6 @@ if (typeof module !== "undefined" && module.exports) {
     feeTypeLabel,
     formatAprLabel,
     formatPayoffMonth,
-    getCyclePaymentTotal,
     getLastDueDate,
     getNextDueDate,
     getOutstandingMinimum,

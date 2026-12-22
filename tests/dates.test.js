@@ -147,3 +147,28 @@ describe("date helpers", () => {
     assert.equal(today.getMinutes(), 0);
   });
 });
+
+describe("payments made before the due date", () => {
+  // Bug: overdue detection only counted payments made on or after the most recent due date.
+  // Someone who paid on the 10th for an 18th due date was flagged overdue from the 19th.
+  test("a minimum paid early still counts once the due date has passed", () => {
+    const payments = [pay(40, "2026-06-10")];
+    assert.equal(app.isCardOverdue(card({ dueDay: 18 }), payments, day(2026, 6, 19)), false);
+  });
+
+  test("a month-end due date is not missed by a payment made in February", () => {
+    const payments = [pay(40, "2027-02-10")];
+    assert.equal(app.isCardOverdue(card({ dueDay: 31 }), payments, day(2027, 3, 1)), false);
+  });
+
+  test("a payment on the due date pays that bill, not the next one", () => {
+    // Bug: the payment on 18 June was counted towards the July minimum as well.
+    const payments = [pay(40, "2026-06-18")];
+    assert.equal(app.getOutstandingMinimum(card({ dueDay: 18 }), payments, day(2026, 7, 17)), 40);
+  });
+
+  test("a payment made before the last due date does not satisfy the next bill", () => {
+    const payments = [pay(40, "2026-06-10")];
+    assert.equal(app.isCardOverdue(card({ dueDay: 18 }), payments, day(2026, 7, 19)), true);
+  });
+});
