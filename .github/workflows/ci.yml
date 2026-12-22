@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Unit tests
+        run: python -m unittest -v
+
+      - name: Demo server smoke test
+        run: |
+          db="$RUNNER_TEMP/ci-ledger.sqlite3"
+          python server.py --db "$db" --demo --port 8765 &
+          server_pid=$!
+          for attempt in $(seq 1 20); do
+            curl -fsS http://127.0.0.1:8765/api/state > /dev/null 2>&1 && break
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:8765/ | grep -q "CC Ledger"
+          curl -fsS http://127.0.0.1:8765/api/state | python -c "import json, sys; assert len(json.load(sys.stdin)['cards']) == 3"
+          kill "$server_pid"
+
+  node:
+    name: Node tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Planner, payoff and date tests
+        run: node --test
