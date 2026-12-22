@@ -533,8 +533,9 @@ function getUtilizationGoals(cards) {
     return sum + Number(card.balance) * Number(card.apr) / 100;
   }, 0);
 
+  // Milestones below the current utilisation, highest first. The first one is the nearest goal.
   const milestones = [90, 70, 50, 30].filter((t) => rawUtil > t);
-  const nextMilestone = milestones[milestones.length - 1];
+  const nextMilestone = milestones[0];
   const toNextMilestone = nextMilestone === undefined ? 0 : cards.reduce((sum, card) => {
     if (!card.creditLimit) return sum;
     return sum + Math.max(0, Number(card.balance) - card.creditLimit * (nextMilestone / 100));
@@ -1164,11 +1165,14 @@ const FEE_LABELS = {
 };
 
 function feeTypeLabel(type) {
-  return FEE_LABELS[type] || "Fee";
+  // Own properties only, so a type such as "constructor" cannot pick up an Object.prototype member.
+  return Object.prototype.hasOwnProperty.call(FEE_LABELS, type) ? FEE_LABELS[type] : "Fee";
 }
 
 function formatAprLabel(apr) {
-  return apr ? `${Number(apr).toFixed(2)}% APR` : "APR not set";
+  // 0 is a real APR (a promotional 0% card), so only a missing value counts as "not set".
+  if (apr === null || apr === undefined || apr === "") return "APR not set";
+  return `${Number(apr).toFixed(2)}% APR`;
 }
 
 function renderActivity() {

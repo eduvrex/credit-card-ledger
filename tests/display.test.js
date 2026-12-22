@@ -60,3 +60,33 @@ describe("getUtilizationGoals", () => {
     assert.equal(goals.toNextMilestone, 0);
   });
 });
+
+describe("known display bugs", () => {
+  const oneCard = (balance) => [{ balance, creditLimit: 1000, apr: 10, minimumPayment: 20 }];
+
+  test("at 95% the next goal is the 90% milestone, not the lowest one", () => {
+    // Bug: the goal was the last item of the list, so from 95% the 'next goal' jumped to 30%.
+    const goals = app.getUtilizationGoals(oneCard(950));
+    assert.equal(goals.rawUtil, 95);
+    assert.equal(goals.nextMilestone, 90);
+    assert.equal(goals.toNextMilestone, 50);
+  });
+
+  test("at 55% the next goal is the 50% milestone", () => {
+    const goals = app.getUtilizationGoals(oneCard(550));
+    assert.equal(goals.nextMilestone, 50);
+    assert.equal(goals.toNextMilestone, 50);
+  });
+
+  test("a zero APR is shown as 0.00%, not as a missing APR", () => {
+    // Bug: 0 is falsy, so a 0% promotional card was labelled 'APR not set'.
+    assert.equal(app.formatAprLabel(0), "0.00% APR");
+  });
+
+  test("type names that are JavaScript object keys fall back to 'Fee'", () => {
+    // Bug: FEE_LABELS['constructor'] is a function, so it was rendered as code.
+    for (const type of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      assert.equal(app.feeTypeLabel(type), "Fee", type);
+    }
+  });
+});
