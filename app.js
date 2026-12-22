@@ -1629,13 +1629,29 @@ function isCardOverdue(card, payments = state.payments, today = todayAtMidnight(
 }
 
 function getOutstandingMinimum(card, payments = state.payments, today = todayAtMidnight()) {
-  // While a bill is overdue, the amount owed is that bill's remaining minimum.
-  // Otherwise it is the next bill's minimum, less payments made since the last due date.
-  const billDueDate = isCardOverdue(card, payments, today)
-    ? getLastDueDate(card.dueDay, today)
-    : getNextDueDate(card.dueDay, today);
-  const paid = sumPaymentsBetween(card, payments, getPreviousDueDate(card.dueDay, billDueDate), today);
-  return Math.max(0, roundAmount(Number(card.minimumPayment || 0) - paid));
+  const minimum = Number(card.minimumPayment || 0);
+  const lastDue = getLastDueDate(card.dueDay, today);
+
+  if (lastDue >= today) {
+    // Due today: this is the bill, covered by payments since the due date before it.
+    const paid = sumPaymentsBetween(card, payments, getPreviousDueDate(card.dueDay, lastDue), today);
+    return Math.max(0, roundAmount(minimum - paid));
+  }
+
+  const previousDue = getPreviousDueDate(card.dueDay, lastDue);
+  if (isCardOverdue(card, payments, today)) {
+    // The bill due on lastDue is still unpaid, so that is what is owed.
+    const paid = sumPaymentsBetween(card, payments, previousDue, today);
+    return Math.max(0, roundAmount(minimum - paid));
+  }
+
+  // The bill due on lastDue is covered, so each payment is used once. Money paid before that due
+  // date covers it. Money paid after it fills any gap left, and only the remainder counts towards the next bill.
+  const beforeDue = sumPaymentsBetween(card, payments, previousDue, lastDue);
+  const afterDue = sumPaymentsBetween(card, payments, lastDue, today);
+  const gapBeforeDue = Math.max(0, roundAmount(minimum - beforeDue));
+  const leftover = Math.max(0, roundAmount(afterDue - gapBeforeDue));
+  return Math.max(0, roundAmount(minimum - leftover));
 }
 
 function createDueDate(year, monthIndex, dueDay) {

@@ -113,24 +113,32 @@ describe("overdue detection", () => {
   });
 });
 
-describe("minimum still owed this cycle", () => {
-  test("counts only payments since the last due date", () => {
-    const today = day(2026, 6, 15);
+describe("minimum still owed on the next bill", () => {
+  test("a payment before the due date covers that bill, so the next one is still owed", () => {
+    const payments = [pay(40, "2026-06-08")];
+    assert.equal(app.getOutstandingMinimum(card({ dueDay: 10 }), payments, day(2026, 6, 15)), 40);
+  });
+
+  test("a late payment that clears the overdue bill does not also clear the next one", () => {
+    // The 12 June payment is for the bill due on the 10th; the 10 July bill is still owed in full.
     const payments = [pay(40, "2026-06-12")];
-    assert.equal(app.getOutstandingMinimum(card({ dueDay: 10 }), payments, today), 0);
-    assert.equal(app.getOutstandingMinimum(card({ dueDay: 20 }), payments, today), 40 - 40);
+    assert.equal(app.getOutstandingMinimum(card({ dueDay: 10 }), payments, day(2026, 6, 15)), 40);
+  });
+
+  test("a late payment covers the bill first, and only the excess goes to the next bill", () => {
+    const payments = [pay(60, "2026-06-12")];
+    assert.equal(app.getOutstandingMinimum(card({ dueDay: 10 }), payments, day(2026, 6, 15)), 20);
   });
 
   test("never goes below zero when several payments overshoot", () => {
-    const today = day(2026, 6, 15);
-    const payments = [pay(30, "2026-06-11"), pay(30, "2026-06-12")];
-    assert.equal(app.getOutstandingMinimum(card({ dueDay: 10, minimumPayment: 40 }), payments, today), 0);
+    // The 5 May payment covers the May bill; the June payments then overshoot the June bill.
+    const payments = [pay(40, "2026-05-05"), pay(30, "2026-06-01"), pay(30, "2026-06-02")];
+    assert.equal(app.getOutstandingMinimum(card({ dueDay: 10, minimumPayment: 40 }), payments, day(2026, 6, 9)), 0);
   });
 
   test("amounts are rounded to cents, so repeated small payments add up exactly", () => {
-    const today = day(2026, 6, 15);
-    const payments = [pay(0.1, "2026-06-11"), pay(0.2, "2026-06-12")];
-    const owed = app.getOutstandingMinimum(card({ dueDay: 10, minimumPayment: 0.3 }), payments, today);
+    const payments = [pay(0.3, "2026-05-05"), pay(0.1, "2026-06-01"), pay(0.2, "2026-06-02")];
+    const owed = app.getOutstandingMinimum(card({ dueDay: 10, minimumPayment: 0.3 }), payments, day(2026, 6, 9));
     assert.equal(owed, 0);
   });
 });
@@ -170,5 +178,14 @@ describe("payments made before the due date", () => {
   test("a payment made before the last due date does not satisfy the next bill", () => {
     const payments = [pay(40, "2026-06-10")];
     assert.equal(app.isCardOverdue(card({ dueDay: 18 }), payments, day(2026, 7, 19)), true);
+  });
+});
+
+describe("one payment covers one bill", () => {
+  test("a late payment covers the bill that was due, not the next one as well", () => {
+    // Bug: 40 paid on 19 June for the 18 June bill was also counted against the July minimum,
+    // so July showed nothing owed. The payment can only go to one bill.
+    const payments = [pay(40, "2026-06-19")];
+    assert.equal(app.getOutstandingMinimum(card({ dueDay: 18 }), payments, day(2026, 6, 20)), 40);
   });
 });
