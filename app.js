@@ -90,7 +90,7 @@ function bindEvents() {
     if (!input) return;
     const cardId = input.dataset.payoffInput;
     cardPanelState.payments[cardId] = parseFloat(input.value) || 0;
-    const resultEl = document.querySelector(`#payoff-result-${cardId}`);
+    const resultEl = document.getElementById(`payoff-result-${cardId}`);
     if (resultEl) {
       const card = state.cards.find((c) => c.id === cardId);
       if (card) resultEl.innerHTML = buildPayoffResultHTML(card);
@@ -115,8 +115,11 @@ function bindEvents() {
         return;
       }
 
-      await runMutation(() => request(`/api/cards/${encodeURIComponent(id)}`, { method: "DELETE" }), "Card deleted.");
-      resetCardForm();
+      const deleted = await runMutation(
+        () => request(`/api/cards/${encodeURIComponent(id)}`, { method: "DELETE" }),
+        "Card deleted."
+      );
+      if (deleted) resetCardForm();
       return;
     }
 
@@ -178,18 +181,19 @@ async function handleCardSubmit(event) {
   const formData = new FormData(event.currentTarget);
   const cardId = document.querySelector("#card-id").value.trim();
 
+  // Values are sent as typed. The server checks them and explains anything wrong.
   const card = {
     id: cardId || undefined,
     name: formData.get("name").toString().trim(),
     issuer: formData.get("issuer").toString().trim(),
     balance: toAmount(formData.get("balance")),
     minimumPayment: toAmount(formData.get("minimum")),
-    dueDay: clampDueDay(Number(formData.get("dueDay"))),
+    dueDay: toNumberOrNull(formData.get("dueDay")),
     creditLimit: toOptionalAmount(formData.get("limit")),
     apr: toOptionalAmount(formData.get("apr")),
   };
 
-  await runMutation(
+  const saved = await runMutation(
     () =>
       request("/api/cards", {
         method: "POST",
@@ -198,7 +202,7 @@ async function handleCardSubmit(event) {
     cardId ? "Card updated." : "Card saved."
   );
 
-  resetCardForm();
+  if (saved) resetCardForm();
 }
 
 async function handlePaymentSubmit(event) {
@@ -215,7 +219,7 @@ async function handlePaymentSubmit(event) {
     note: formData.get("note").toString().trim(),
   };
 
-  await runMutation(
+  const saved = await runMutation(
     () =>
       request("/api/payments", {
         method: "POST",
@@ -224,6 +228,7 @@ async function handlePaymentSubmit(event) {
     "Payment recorded in SQLite."
   );
 
+  if (!saved) return;
   event.currentTarget.reset();
   els.paymentDate.value = todayForInput();
   updatePaymentCardInfo();
@@ -244,11 +249,12 @@ async function handleFeeSubmit(event) {
     adjustBalance,
   };
 
-  await runMutation(
+  const saved = await runMutation(
     () => request("/api/fees", { method: "POST", body: JSON.stringify(payload) }),
     adjustBalance ? "Fee recorded and added to balance." : "Fee recorded (balance unchanged)."
   );
 
+  if (!saved) return;
   event.currentTarget.reset();
   els.feeDate.value = todayForInput();
   els.feeAdjustBalance.checked = true;
@@ -263,13 +269,16 @@ function updateFeeAdjustUI() {
   els.feeSubmitBtn.textContent = adjusting ? "Add fee to balance" : "Record fee only";
 }
 
+// Returns true when the change was saved, so callers only clear their form after success.
 async function runMutation(work, successMessage) {
   setBusy(true);
   try {
     await work();
     await refreshState(successMessage);
+    return true;
   } catch (error) {
     setStatus(error.message, "error");
+    return false;
   } finally {
     setBusy(false);
   }
@@ -1090,12 +1099,12 @@ function renderCards() {
             <div class="payoff-input-row">
               <label class="payoff-payment-label">Monthly payment
                 <div class="planner-input-wrap">
-                  <span class="planner-affix">$</span>
-                  <input type="number" min="0.01" step="1" value="${monthlyPayment}" data-payoff-input="${card.id}" />
+                  <span class="planner-affix" aria-hidden="true">$</span>
+                  <input type="number" min="0.01" step="1" value="${monthlyPayment}" data-payoff-input="${escapeHtml(card.id)}" />
                 </div>
               </label>
             </div>
-            <div id="payoff-result-${card.id}">${buildPayoffResultHTML(card)}</div>
+            <div id="payoff-result-${escapeHtml(card.id)}">${buildPayoffResultHTML(card)}</div>
           </div>`;
       }
 
@@ -1142,12 +1151,12 @@ function renderCards() {
           }
 
           <div class="card__actions">
-            <button class="card__action" type="button" data-action="pay" data-id="${card.id}">Quick pay</button>
-            <button class="card__action${isHistoryOpen ? " is-active" : ""}" type="button" data-action="toggle-history" data-id="${card.id}">History</button>
-            <button class="card__action${isPayoffOpen ? " is-active" : ""}" type="button" data-action="toggle-payoff" data-id="${card.id}">Payoff</button>
-            ${card.overdue ? `<button class="card__action is-clear" type="button" data-action="clear-overdue" data-id="${card.id}">Mark current</button>` : ""}
-            <button class="card__action" type="button" data-action="edit" data-id="${card.id}">Edit</button>
-            <button class="card__action is-danger" type="button" data-action="delete" data-id="${card.id}">Delete</button>
+            <button class="card__action" type="button" data-action="pay" data-id="${escapeHtml(card.id)}">Quick pay</button>
+            <button class="card__action${isHistoryOpen ? " is-active" : ""}" type="button" data-action="toggle-history" data-id="${escapeHtml(card.id)}">History</button>
+            <button class="card__action${isPayoffOpen ? " is-active" : ""}" type="button" data-action="toggle-payoff" data-id="${escapeHtml(card.id)}">Payoff</button>
+            ${card.overdue ? `<button class="card__action is-clear" type="button" data-action="clear-overdue" data-id="${escapeHtml(card.id)}">Mark current</button>` : ""}
+            <button class="card__action" type="button" data-action="edit" data-id="${escapeHtml(card.id)}">Edit</button>
+            <button class="card__action is-danger" type="button" data-action="delete" data-id="${escapeHtml(card.id)}">Delete</button>
           </div>
 
           ${panelHTML}
@@ -1204,7 +1213,7 @@ function renderActivity() {
             ${amountDisplay}
           </div>
           <span class="activity-item__meta">${dateStr} · ${typeLabel}${adjustedNote}${item.note ? ` · ${escapeHtml(item.note)}` : ""}</span>
-          <button class="text-button text-button--danger" type="button" data-fee-id="${item.id}">Remove</button>
+          <button class="text-button text-button--danger" type="button" data-fee-id="${escapeHtml(item.id)}">Remove</button>
         </article>
       `;
     }
@@ -1216,7 +1225,7 @@ function renderActivity() {
           <span class="activity-item__amount">-${formatCurrency(item.amount)}</span>
         </div>
         <span class="activity-item__meta">${dateStr}${item.note ? ` · ${escapeHtml(item.note)}` : ""}</span>
-        <button class="text-button" type="button" data-payment-id="${item.id}">Undo</button>
+        <button class="text-button" type="button" data-payment-id="${escapeHtml(item.id)}">Undo</button>
       </article>
     `;
   }).join("");
@@ -1429,7 +1438,7 @@ function renderPlanner() {
 function renderPaymentOptions() {
   const noCards = `<option value="">Add a card first</option>`;
   const options = state.cards
-    .map((card) => `<option value="${card.id}">${escapeHtml(card.name)} · ${formatCurrency(card.balance)}</option>`)
+    .map((card) => `<option value="${escapeHtml(card.id)}">${escapeHtml(card.name)} · ${formatCurrency(card.balance)}</option>`)
     .join("");
 
   if (state.cards.length === 0) {
@@ -1525,7 +1534,12 @@ async function request(path, options = {}) {
     ...options,
   };
 
-  const response = await fetch(path, config);
+  let response;
+  try {
+    response = await fetch(path, config);
+  } catch {
+    throw new Error("Could not reach the local server. Check that `python3 server.py` is still running.");
+  }
   const text = await response.text();
   const payload = text ? safeJsonParse(text) : null;
 
@@ -1678,24 +1692,25 @@ function toLocalInputDate(date) {
   return `${year}-${month}-${day}`;
 }
 
+// Blank or non-numeric input becomes null, which the server reports as "... is required" or "... must be a number".
+function toNumberOrNull(value) {
+  if (value === null || value === undefined || String(value).trim() === "") {
+    return null;
+  }
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
 function toAmount(value) {
-  return roundAmount(Number(value) || 0);
+  return toNumberOrNull(value);
 }
 
 function toOptionalAmount(value) {
-  if (value === null || value === "" || Number.isNaN(Number(value))) {
-    return null;
-  }
-
-  return roundAmount(Number(value));
+  return toNumberOrNull(value);
 }
 
 function roundAmount(value) {
   return Math.round(value * 100) / 100;
-}
-
-function clampDueDay(value) {
-  return Math.max(1, Math.min(31, Number(value) || 1));
 }
 
 function exportSnapshot() {
