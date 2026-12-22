@@ -211,7 +211,8 @@ async function handlePaymentSubmit(event) {
     return;
   }
 
-  const formData = new FormData(event.currentTarget);
+  const form = event.currentTarget; // null once the handler awaits
+  const formData = new FormData(form);
   const payload = {
     cardId: formData.get("cardId").toString(),
     amount: toAmount(formData.get("amount")),
@@ -229,7 +230,7 @@ async function handlePaymentSubmit(event) {
   );
 
   if (!saved) return;
-  event.currentTarget.reset();
+  form.reset();
   els.paymentDate.value = todayForInput();
   updatePaymentCardInfo();
 }
@@ -238,7 +239,8 @@ async function handleFeeSubmit(event) {
   event.preventDefault();
   if (isBusy) return;
 
-  const formData = new FormData(event.currentTarget);
+  const form = event.currentTarget; // null once the handler awaits
+  const formData = new FormData(form);
   const adjustBalance = els.feeAdjustBalance.checked;
   const payload = {
     cardId: formData.get("cardId").toString(),
@@ -255,7 +257,7 @@ async function handleFeeSubmit(event) {
   );
 
   if (!saved) return;
-  event.currentTarget.reset();
+  form.reset();
   els.feeDate.value = todayForInput();
   els.feeAdjustBalance.checked = true;
   updateFeeAdjustUI();
