@@ -754,7 +754,8 @@ function simulatePortfolioPayoff(monthlyBudget, strategy, targetUtil, cardsInput
   }
 
   const combinedMinimums = roundAmount(cards.reduce((sum, card) => sum + Math.min(card.minimumPayment, card.balance), 0));
-  const totalLimit = cards.reduce((sum, card) => sum + card.creditLimit, 0);
+  // Every card's limit counts, including cards already paid off, because they still sit in the utilisation ratio.
+  const totalLimit = cardsInput.reduce((sum, card) => sum + Number(card.creditLimit || 0), 0);
   const schedule = [roundAmount(cards.reduce((sum, card) => sum + card.balance, 0))];
   let totalInterest = 0;
   let totalPaid = 0;

@@ -171,3 +171,16 @@ describe("allocateSimulationBudget", () => {
     assert.equal(spent, 200);
   });
 });
+
+describe("portfolio utilisation after 12 months", () => {
+  test("the limit of a card that is already paid off still counts", () => {
+    // Bug: the limit was summed over cards with a balance only, which inflated the figure
+    // once a card had been paid off. 3600 owed on 20000 of total limit is 18%, not 36%.
+    const big = card({ id: "big", balance: 6000, creditLimit: 10000, minimumPayment: 100, apr: 0 });
+    const paidOff = card({ id: "paid", balance: 0, creditLimit: 10000, minimumPayment: 0, apr: 0 });
+
+    const result = app.simulatePortfolioPayoff(200, "avalanche", 30, [big, paidOff], [], TODAY);
+
+    assert.equal(result.utilAfter12, 18);
+  });
+});
