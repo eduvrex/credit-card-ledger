@@ -1,4 +1,6 @@
-const els = {
+const IS_BROWSER = typeof document !== "undefined";
+
+const els = IS_BROWSER ? {
   overviewGrid: document.querySelector("#overview-grid"),
   agendaList: document.querySelector("#agenda-list"),
   activityList: document.querySelector("#activity-list"),
@@ -23,7 +25,7 @@ const els = {
   feeAdjustHint: document.querySelector("#fee-adjust-hint"),
   feeSubmitBtn: document.querySelector("#fee-submit"),
   portfolioSimulator: document.querySelector("#portfolio-simulator"),
-};
+} : {};
 
 let state = {
   cards: [],
@@ -34,8 +36,6 @@ let state = {
 
 let isBusy = false;
 let cardPanelState = { cardId: null, view: null, payments: {} };
-
-boot();
 
 function boot() {
   bindEvents();
@@ -728,8 +728,8 @@ function buildPayoffResultHTML(card) {
     <div class="payoff-chart">${buildPayoffChartSVG(result.schedule)}</div>`;
 }
 
-function simulatePortfolioPayoff(monthlyBudget, strategy, targetUtil) {
-  const cards = state.cards
+function simulatePortfolioPayoff(monthlyBudget, strategy, targetUtil, cardsInput = state.cards, payments = state.payments, today = todayAtMidnight()) {
+  const cards = cardsInput
     .filter((card) => Number(card.balance || 0) > 0)
     .map((card) => ({
       id: card.id,
@@ -738,8 +738,8 @@ function simulatePortfolioPayoff(monthlyBudget, strategy, targetUtil) {
       apr: Number(card.apr || 0),
       minimumPayment: Number(card.minimumPayment || 0),
       creditLimit: Number(card.creditLimit || 0),
-      overdue: isCardOverdue(card),
-      minimumGap: getOutstandingMinimum(card),
+      overdue: isCardOverdue(card, payments, today),
+      minimumGap: getOutstandingMinimum(card, payments, today),
       dueDay: Number(card.dueDay || 1),
     }));
 
@@ -774,7 +774,7 @@ function simulatePortfolioPayoff(monthlyBudget, strategy, targetUtil) {
       card.balance = roundAmount(card.balance + interest);
     }
 
-    const paidThisMonth = allocateSimulationBudget(cards, monthlyBudget, strategy, targetUtil, month === 0);
+    const paidThisMonth = allocateSimulationBudget(cards, monthlyBudget, strategy, targetUtil, month === 0, today);
     totalPaid = roundAmount(totalPaid + paidThisMonth);
     const monthEndBalance = roundAmount(cards.reduce((sum, card) => sum + card.balance, 0));
     schedule.push(monthEndBalance);
@@ -815,7 +815,7 @@ function simulatePortfolioPayoff(monthlyBudget, strategy, targetUtil) {
   };
 }
 
-function allocateSimulationBudget(cards, monthlyBudget, strategy, targetUtil, includeCurrentOverdue) {
+function allocateSimulationBudget(cards, monthlyBudget, strategy, targetUtil, includeCurrentOverdue, today = todayAtMidnight()) {
   let remaining = roundAmount(monthlyBudget);
 
   const currentUtilization = (card) =>
@@ -833,7 +833,7 @@ function allocateSimulationBudget(cards, monthlyBudget, strategy, targetUtil, in
     const overdueCards = cards
       .filter((card) => card.balance > 0 && card.overdue && card.minimumGap > 0.009)
       .sort((a, b) =>
-        getLastDueDate(a.dueDay) - getLastDueDate(b.dueDay)
+        getLastDueDate(a.dueDay, today) - getLastDueDate(b.dueDay, today)
         || b.minimumGap - a.minimumGap
         || b.apr - a.apr
       );
@@ -1207,12 +1207,11 @@ function renderActivity() {
   }).join("");
 }
 
-function computeAllocation(budget, targetUtil) {
-  if (!budget || budget <= 0 || state.cards.length === 0) return [];
+function computeAllocation(budget, targetUtil, cards = state.cards, payments = state.payments, today = todayAtMidnight()) {
+  if (!budget || budget <= 0 || cards.length === 0) return [];
 
-  const today = todayAtMidnight();
   const milestones = getPlannerUtilizationMilestones(targetUtil);
-  const alloc = state.cards.map((card) => {
+  const alloc = cards.map((card) => {
     const balance = Number(card.balance || 0);
     const creditLimit = Number(card.creditLimit || 0);
     return {
@@ -1221,13 +1220,13 @@ function computeAllocation(budget, targetUtil) {
       allocated: 0,
       reasons: [],
       priority: 99,
-      overdue: isCardOverdue(card),
+      overdue: isCardOverdue(card, payments, today),
       apr: Number(card.apr || 0),
       creditLimit,
-      minimumGap: getOutstandingMinimum(card),
-      nextDueDate: getNextDueDate(card.dueDay),
-      lastDueDate: getLastDueDate(card.dueDay),
-      daysUntilDue: daysBetween(today, getNextDueDate(card.dueDay)),
+      minimumGap: getOutstandingMinimum(card, payments, today),
+      nextDueDate: getNextDueDate(card.dueDay, today),
+      lastDueDate: getLastDueDate(card.dueDay, today),
+      daysUntilDue: daysBetween(today, getNextDueDate(card.dueDay, today)),
     };
   });
 
@@ -1555,8 +1554,7 @@ function getSortedCardsByDue() {
     });
 }
 
-function getNextDueDate(dueDay) {
-  const today = todayAtMidnight();
+function getNextDueDate(dueDay, today = todayAtMidnight()) {
   let next = createDueDate(today.getFullYear(), today.getMonth(), dueDay);
   if (next < today) {
     next = createDueDate(today.getFullYear(), today.getMonth() + 1, dueDay);
@@ -1564,40 +1562,38 @@ function getNextDueDate(dueDay) {
   return next;
 }
 
-function getLastDueDate(dueDay) {
-  const today = todayAtMidnight();
+function getLastDueDate(dueDay, today = todayAtMidnight()) {
   const thisMonthDue = createDueDate(today.getFullYear(), today.getMonth(), dueDay);
   return thisMonthDue <= today
     ? thisMonthDue
     : createDueDate(today.getFullYear(), today.getMonth() - 1, dueDay);
 }
 
-function isCardOverdue(card) {
+function isCardOverdue(card, payments = state.payments, today = todayAtMidnight()) {
   if (Number(card.balance) <= 0) return false;
-  const today = todayAtMidnight();
   // Use the most recent due date that has already passed (could be last month's)
-  const lastDue = getLastDueDate(card.dueDay);
+  const lastDue = getLastDueDate(card.dueDay, today);
   if (lastDue >= today) return false; // due date is today or future — not overdue yet
   // Manually cleared for this cycle?
   if (card.overdueClearedThrough) {
     const cleared = new Date(card.overdueClearedThrough + "T00:00:00");
     if (cleared >= lastDue) return false;
   }
-  return getOutstandingMinimum(card) > 0.009;
+  return getOutstandingMinimum(card, payments, today) > 0.009;
 }
 
-function getCyclePaymentTotal(card, throughDate = todayAtMidnight()) {
-  const cycleStart = getLastDueDate(card.dueDay);
-  return roundAmount(state.payments.reduce((sum, payment) => {
+function getCyclePaymentTotal(card, payments = state.payments, today = todayAtMidnight()) {
+  const cycleStart = getLastDueDate(card.dueDay, today);
+  return roundAmount(payments.reduce((sum, payment) => {
     if (payment.cardId !== card.id) return sum;
     const paymentDate = new Date(payment.date + "T00:00:00");
-    if (paymentDate < cycleStart || paymentDate > throughDate) return sum;
+    if (paymentDate < cycleStart || paymentDate > today) return sum;
     return sum + Number(payment.amount || 0);
   }, 0));
 }
 
-function getOutstandingMinimum(card) {
-  return Math.max(0, roundAmount(Number(card.minimumPayment || 0) - getCyclePaymentTotal(card)));
+function getOutstandingMinimum(card, payments = state.payments, today = todayAtMidnight()) {
+  return Math.max(0, roundAmount(Number(card.minimumPayment || 0) - getCyclePaymentTotal(card, payments, today)));
 }
 
 function createDueDate(year, monthIndex, dueDay) {
@@ -1699,4 +1695,32 @@ function escapeHtml(value) {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
+}
+
+if (IS_BROWSER) {
+  boot();
+}
+
+// Node's test runner loads this file to reach the pure helpers. In the browser this is skipped.
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    allocateSimulationBudget,
+    calcPayoff,
+    computeAllocation,
+    createDueDate,
+    daysBetween,
+    escapeHtml,
+    formatCurrency,
+    formatMonthsToLabel,
+    formatPayoffMonth,
+    getCyclePaymentTotal,
+    getLastDueDate,
+    getNextDueDate,
+    getOutstandingMinimum,
+    getPlannerUtilizationMilestones,
+    isCardOverdue,
+    roundAmount,
+    simulatePortfolioPayoff,
+    todayAtMidnight,
+  };
 }

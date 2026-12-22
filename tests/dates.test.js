@@ -1,0 +1,149 @@
+// Due dates, overdue detection and the minimum still owed, in app.js.
+// Run with: node --test   (Node 18 or newer; no dependencies)
+
+const { describe, test } = require("node:test");
+const assert = require("node:assert/strict");
+const app = require("../app.js");
+
+const day = (y, m, d) => new Date(y, m - 1, d); // local midnight, month is 1-based here
+
+function card(overrides = {}) {
+  return {
+    id: "c1",
+    name: "Test card",
+    issuer: "Test bank",
+    balance: 1000,
+    minimumPayment: 40,
+    dueDay: 18,
+    creditLimit: 5000,
+    apr: 20,
+    overdueClearedThrough: null,
+    ...overrides,
+  };
+}
+
+const pay = (amount, date, cardId = "c1") => ({ id: `${cardId}-${date}-${amount}`, cardId, amount, date });
+const iso = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+
+describe("createDueDate clamps short months", () => {
+  test("day 31 in February becomes the last day, in leap and common years", () => {
+    assert.equal(iso(app.createDueDate(2027, 1, 31)), "2027-02-28");
+    assert.equal(iso(app.createDueDate(2028, 1, 31)), "2028-02-29");
+  });
+
+  test("day 30 in April and day 29 in February are clamped too", () => {
+    assert.equal(iso(app.createDueDate(2026, 3, 30)), "2026-04-30");
+    assert.equal(iso(app.createDueDate(2026, 2, 29)), "2026-03-29"); // months are 0-based here
+    assert.equal(iso(app.createDueDate(2027, 1, 29)), "2027-02-28");
+  });
+});
+
+describe("next and last due dates", () => {
+  test("next due date is this month when it has not passed, including today", () => {
+    assert.equal(iso(app.getNextDueDate(18, day(2026, 6, 10))), "2026-06-18");
+    assert.equal(iso(app.getNextDueDate(18, day(2026, 6, 18))), "2026-06-18");
+  });
+
+  test("next due date rolls to next month once today is past it", () => {
+    assert.equal(iso(app.getNextDueDate(18, day(2026, 6, 19))), "2026-07-18");
+  });
+
+  test("day 31 on a 28-day February uses February 28 as the due date", () => {
+    assert.equal(iso(app.getNextDueDate(31, day(2027, 2, 10))), "2027-02-28");
+    assert.equal(iso(app.getNextDueDate(31, day(2027, 2, 28))), "2027-02-28");
+  });
+
+  test("last due date is the most recent one that has passed", () => {
+    assert.equal(iso(app.getLastDueDate(18, day(2026, 6, 17))), "2026-05-18");
+    assert.equal(iso(app.getLastDueDate(18, day(2026, 6, 18))), "2026-06-18");
+  });
+
+  test("month-end: day 31 on March 1 points back to February 28", () => {
+    assert.equal(iso(app.getLastDueDate(31, day(2027, 3, 1))), "2027-02-28");
+    assert.equal(iso(app.getNextDueDate(31, day(2027, 3, 1))), "2027-03-31");
+  });
+
+  test("leap year: day 29 falls on February 29 only in leap years", () => {
+    assert.equal(iso(app.getNextDueDate(29, day(2028, 2, 1))), "2028-02-29");
+    assert.equal(iso(app.getNextDueDate(29, day(2027, 2, 1))), "2027-02-28");
+    assert.equal(iso(app.getLastDueDate(29, day(2028, 3, 1))), "2028-02-29");
+  });
+
+  test("year boundary: due dates roll across December and January", () => {
+    assert.equal(iso(app.getLastDueDate(5, day(2027, 1, 3))), "2026-12-05");
+    assert.equal(iso(app.getNextDueDate(5, day(2026, 12, 20))), "2027-01-05");
+    assert.equal(iso(app.getLastDueDate(31, day(2027, 1, 10))), "2026-12-31");
+  });
+});
+
+describe("overdue detection", () => {
+  const today = day(2026, 6, 15);
+
+  test("unpaid minimum after the due date is overdue", () => {
+    assert.equal(app.isCardOverdue(card({ dueDay: 10 }), [], today), true);
+  });
+
+  test("a minimum paid since the due date clears it", () => {
+    const payments = [pay(40, "2026-06-12")];
+    assert.equal(app.isCardOverdue(card({ dueDay: 10 }), payments, today), false);
+  });
+
+  test("a partial payment is not enough", () => {
+    const payments = [pay(25, "2026-06-12")];
+    assert.equal(app.isCardOverdue(card({ dueDay: 10 }), payments, today), true);
+  });
+
+  test("on the due date itself the card is not overdue yet", () => {
+    assert.equal(app.isCardOverdue(card({ dueDay: 15 }), [], today), false);
+  });
+
+  test("a zero balance is never overdue", () => {
+    assert.equal(app.isCardOverdue(card({ balance: 0, dueDay: 10 }), [], today), false);
+  });
+
+  test("'Mark current' stops the overdue flag until the next due date passes", () => {
+    const cleared = card({ dueDay: 10, overdueClearedThrough: "2026-06-14" });
+    assert.equal(app.isCardOverdue(cleared, [], today), false);
+    assert.equal(app.isCardOverdue(cleared, [], day(2026, 7, 11)), true);
+  });
+
+  test("payments for another card do not count", () => {
+    const payments = [pay(40, "2026-06-12", "other")];
+    assert.equal(app.isCardOverdue(card({ dueDay: 10 }), payments, today), true);
+  });
+});
+
+describe("minimum still owed this cycle", () => {
+  test("counts only payments since the last due date", () => {
+    const today = day(2026, 6, 15);
+    const payments = [pay(40, "2026-06-12")];
+    assert.equal(app.getOutstandingMinimum(card({ dueDay: 10 }), payments, today), 0);
+    assert.equal(app.getOutstandingMinimum(card({ dueDay: 20 }), payments, today), 40 - 40);
+  });
+
+  test("never goes below zero when several payments overshoot", () => {
+    const today = day(2026, 6, 15);
+    const payments = [pay(30, "2026-06-11"), pay(30, "2026-06-12")];
+    assert.equal(app.getOutstandingMinimum(card({ dueDay: 10, minimumPayment: 40 }), payments, today), 0);
+  });
+
+  test("amounts are rounded to cents, so repeated small payments add up exactly", () => {
+    const today = day(2026, 6, 15);
+    const payments = [pay(0.1, "2026-06-11"), pay(0.2, "2026-06-12")];
+    const owed = app.getOutstandingMinimum(card({ dueDay: 10, minimumPayment: 0.3 }), payments, today);
+    assert.equal(owed, 0);
+  });
+});
+
+describe("date helpers", () => {
+  test("daysBetween counts whole calendar days", () => {
+    assert.equal(app.daysBetween(day(2026, 6, 10), day(2026, 6, 18)), 8);
+    assert.equal(app.daysBetween(day(2027, 2, 28), day(2027, 3, 1)), 1);
+  });
+
+  test("todayAtMidnight has no time of day", () => {
+    const today = app.todayAtMidnight();
+    assert.equal(today.getHours(), 0);
+    assert.equal(today.getMinutes(), 0);
+  });
+});
