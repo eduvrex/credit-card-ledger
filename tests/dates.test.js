@@ -101,6 +101,19 @@ describe("overdue detection", () => {
     assert.equal(app.isCardOverdue(card({ balance: 0, dueDay: 10 }), [], today), false);
   });
 
+  test("a bill due before the card was added is not overdue, the next one can be", () => {
+    // Bug: a card added today with no payment history was flagged overdue straight away.
+    const added = card({ dueDay: 10, addedOn: "2026-06-14" });
+    assert.equal(app.isCardOverdue(added, [], day(2026, 6, 14)), false);
+    assert.equal(app.getOutstandingMinimum(added, [], day(2026, 6, 14)), 40);
+    assert.equal(app.getOutstandingMinimum(added, [pay(40, "2026-06-20")], day(2026, 6, 21)), 0);
+    assert.equal(app.isCardOverdue(added, [], day(2026, 7, 11)), true);
+  });
+
+  test("a bill due the day the card was added still counts", () => {
+    assert.equal(app.isCardOverdue(card({ dueDay: 10, addedOn: "2026-06-10" }), [], day(2026, 6, 12)), true);
+  });
+
   test("'Mark current' stops the overdue flag until the next due date passes", () => {
     const cleared = card({ dueDay: 10, overdueClearedThrough: "2026-06-14" });
     assert.equal(app.isCardOverdue(cleared, [], today), false);

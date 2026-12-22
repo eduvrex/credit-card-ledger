@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import unittest
 
 from tests.support import ServerTestCase
@@ -23,6 +24,7 @@ class StateEndpointTests(ServerTestCase):
         self.assertEqual(card["dueDay"], 18)
         self.assertIn("overdueClearedThrough", card)
         self.assertIsNone(card["creditLimit"])
+        self.assertEqual(card["addedOn"], datetime.date.today().isoformat())
 
 
 class CardEndpointTests(ServerTestCase):

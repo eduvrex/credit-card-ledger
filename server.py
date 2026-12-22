@@ -360,11 +360,12 @@ def read_state() -> dict:
                 "creditLimit": row["credit_limit"],
                 "apr": row["apr"],
                 "overdueClearedThrough": row["overdue_cleared_through"],
+                "addedOn": row["added_on"],
             }
             for row in connection.execute(
                 """
                 SELECT id, name, issuer, balance, minimum_payment, due_day, credit_limit, apr,
-                       overdue_cleared_through
+                       overdue_cleared_through, date(created_at, 'localtime') AS added_on
                 FROM cards
                 ORDER BY LOWER(name), id
                 """
@@ -551,8 +552,8 @@ def load_demo_data() -> None:
         for card in cards:
             connection.execute(
                 """
-                INSERT INTO cards (id, name, issuer, balance, minimum_payment, due_day, credit_limit, apr)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO cards (id, name, issuer, balance, minimum_payment, due_day, credit_limit, apr, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '-180 days'))
                 """,
                 (
                     card["id"],

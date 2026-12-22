@@ -1,12 +1,22 @@
 # Credit Card Ledger
 
-A local-first personal credit card ledger. It tracks balances, minimum payments, due dates, APRs, credit limits, payments and fees, and uses that data to plan where next month's payment money should go.
+**When will I be debt-free, and what does it cost me to wait?** Enter your cards and a monthly payment, and the ledger answers both.
 
-It is a single Python file using only the standard library, a SQLite database and a vanilla JavaScript front end. There is nothing to install and no build step, and your data never leaves your machine.
-
-![Credit Card Ledger dashboard with demo data](docs/screenshot.png)
+![The ledger answering "In 7 months" for $600 a month on the demo cards, next to the three years that paying only the minimum would take](docs/screenshot.png)
 
 *The screenshot shows the built-in demo data. All names and amounts are made up.*
+
+On the demo cards ($3,750 across three cards):
+
+| Paying each month | Debt-free in | Interest |
+| --- | --- | --- |
+| The $140 minimum | 3 years 2 months | $1,439.18 |
+| $350 | 1 year | $441.84 |
+| $600 | 7 months | $258.29 |
+
+At $600 a month, the order you pay the cards in changes the total by $4.71. Paying $600 instead of the minimum changes it by $1,180.89. The app shows both numbers side by side, because most payoff advice is about the order.
+
+It runs on your own computer: one Python file using only the standard library, a SQLite database and a plain JavaScript page. There is nothing to install and no build step.
 
 ## Why stdlib-only and local-first
 
@@ -16,17 +26,17 @@ It is a single Python file using only the standard library, a SQLite database an
 
 ## Features
 
-- **Dashboard:** total balance, minimums due this cycle, combined utilization and monthly interest cost, with a callout showing how much to pay to reach the next utilization milestone (90 / 70 / 50 / 30%).
-- **Charts:** utilization per card against a 30% marker, and payments vs. fees for the last six months. Both are drawn as hand-built SVG with no chart library.
-- **Overdue detection:** a bill is overdue once its due date has passed without payments that add up to its minimum. Each payment is used once, in due-date order: money paid before a due date covers that bill, money paid after it fills any gap there, and only the rest counts towards the next bill. The "Mark current" button overrides the overdue flag until the next due date.
-- **Payment planner:** splits a monthly budget across cards in priority order:
+- **The answer first:** how long until every balance is zero, the interest it costs, and how that compares with paying only the minimum. The chart draws both as stairs down to zero.
+- **Start from a date:** pick when you want to be done and it finds the smallest whole-dollar payment that gets you there.
+- **What to pay this month:** splits the payment across your cards and says why each one gets its share, in this order:
   1. overdue minimums
   2. minimums due within 4 weeks
   3. remaining minimums
-  4. paying balances down below utilization thresholds, up to a target you choose
-  5. the highest-APR balance
-- **Portfolio payoff lab:** runs the budget month by month (for up to 50 years) under three strategies (Hybrid, Avalanche, Utilization-first) and compares time to payoff, total interest and 12-month utilization.
-- **Per-card payoff calculator:** months to payoff, payoff date, total interest and a balance curve for any monthly payment.
+  4. bringing each card under a share of its limit that you choose, with stops at 90 / 70 / 50% on the way
+  5. the highest rate
+- **Does the order matter?** Runs the same payment month by month (for up to 50 years) in three orders: highest rate first, credit used then rate, and fullest card first.
+- **Overdue bills:** a bill is overdue once its due date has passed without payments that add up to its minimum. Each payment is used once, in due-date order: money paid before a due date covers that bill, money paid after it fills any gap there, and only the rest counts towards the next bill. Bills due before you added the card don't count. "Mark current" overrides the flag until the next due date.
+- **One card at a time:** each card has its own payoff calculator and history.
 - **Payments and fees:** logging a payment lowers the balance, and undoing it restores the balance. A payment can't be larger than the card's current balance, so an undo always restores the exact amount. A fee can either be added to the balance or recorded only, for fees the statement balance already includes.
 - **Export:** downloads the current ledger as a JSON snapshot.
 
@@ -63,7 +73,7 @@ python3 server.py --db demo.sqlite3 --demo
 
 The demo has three obviously fake cards ("Demo Visa", "Demo Mastercard", "Demo Store Card"), several months of payments dated relative to today, and one late fee. One card is overdue on purpose so you can see that state.
 
-You can also load the demo from the **Demo** button in the header. It asks for confirmation, then replaces whatever is in the current database.
+You can also load the demo from the **Load demo** button in the header. It asks for confirmation, then replaces whatever is in the current database.
 
 ### Resetting
 
@@ -81,10 +91,10 @@ Two suites, both with no dependencies beyond the interpreters:
 
 ```bash
 python3 -m unittest -v   # server, database, API and static-file tests (Python 3.9+)
-node --test              # planner, payoff, due-date and display tests in app.js (Node 18+)
+node --test              # payoff, planner, chart, due-date and display tests in app.js (Node 18+)
 ```
 
-The Python tests give each test its own temporary database and start the real request handler on a free port on `127.0.0.1`, so `ledger.sqlite3` is never touched. The Node tests load `app.js` directly and pass dates in explicitly, so month-end, leap-year and year-boundary cases are checked for any day.
+The Python tests give each test its own temporary database and start the real request handler on a free port on `127.0.0.1`, so `ledger.sqlite3` is never touched. The Node tests load `app.js` directly and pass dates in explicitly, so month-end, leap-year and year-boundary cases are checked for any day. The payment finder is checked against trying every dollar amount on 40 random sets of cards.
 
 GitHub Actions runs both suites on every push and pull request (`.github/workflows/ci.yml`), and starts the server with demo data to check that the page and the API respond.
 
@@ -103,7 +113,7 @@ SQLite with foreign keys enforced. Deleting a card also deletes its payments and
 | `due_day` | INTEGER | 1–31. Clamped to the last day of short months. |
 | `credit_limit`, `apr` | REAL | optional; utilization and interest features need them |
 | `overdue_cleared_through` | TEXT | date set by "Mark current" |
-| `created_at`, `updated_at` | TEXT | timestamps |
+| `created_at`, `updated_at` | TEXT | timestamps. The API returns the creation date as `addedOn`. |
 
 **`payments`**: `id`, `card_id` → `cards.id`, `amount` (> 0), `payment_date`, `note`, `created_at`
 
@@ -160,6 +170,10 @@ Static files are served from an allowlist (`/`, `/index.html`, `/app.js`, `/styl
     └── screenshot.png
 ```
 
+## Design
+
+One rule for color: teal marks the answer (the months when nothing is owed), and coral marks what is overdue. Everything else is ink on navy. Fonts are the system's own, so the page downloads nothing.
+
 ## Privacy
 
 - All data lives in a local SQLite file. Nothing is sent anywhere.
@@ -170,5 +184,6 @@ Static files are served from an allowlist (`/`, `/index.html`, `/app.js`, `/styl
 
 - Single user with no authentication. Don't expose it beyond localhost.
 - Balances are maintained by hand. There is no bank or statement import, and interest isn't accrued automatically on the stored balance.
+- The "minimum only" line holds today's combined minimum fixed. Real minimums usually shrink as the balance falls, so paying only the minimum tends to take longer than shown.
 - Amounts are formatted as USD (`en-US`).
 - The tests cover the server and the planner, payoff and due-date logic. The page itself is checked by hand in a browser, not by an automated test.

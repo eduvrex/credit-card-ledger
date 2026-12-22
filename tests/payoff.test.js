@@ -34,14 +34,13 @@ describe("calcPayoff (one card, fixed monthly payment)", () => {
   });
 });
 
-describe("formatMonthsToLabel", () => {
-  test("reads zero, singular and plural months, and whole years", () => {
-    assert.equal(app.formatMonthsToLabel(0), "Paid off");
-    assert.equal(app.formatMonthsToLabel(1), "1 month");
-    assert.equal(app.formatMonthsToLabel(2), "2 months");
-    assert.equal(app.formatMonthsToLabel(12), "1y");
-    assert.equal(app.formatMonthsToLabel(14), "1y 2m");
-    assert.equal(app.formatMonthsToLabel(25), "2y 1m");
+describe("formatDuration", () => {
+  test("reads singular and plural months, and whole years", () => {
+    assert.equal(app.formatDuration(1), "1 month");
+    assert.equal(app.formatDuration(2), "2 months");
+    assert.equal(app.formatDuration(12), "1 year");
+    assert.equal(app.formatDuration(14), "1 year 2 months");
+    assert.equal(app.formatDuration(25), "2 years 1 month");
   });
 });
 

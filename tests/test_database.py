@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime
 import sqlite3
 import unittest
 from pathlib import Path
@@ -171,6 +172,9 @@ class LedgerMathTests(DatabaseTestCase):
         names = sorted(card["name"] for card in server.read_state()["cards"])
         self.assertEqual(names, ["Demo Mastercard", "Demo Store Card", "Demo Visa"])
         self.assertTrue(server.read_state()["fees"])
+        half_a_year_ago = (datetime.date.today() - datetime.timedelta(days=150)).isoformat()
+        self.assertTrue(all(card["addedOn"] < half_a_year_ago for card in server.read_state()["cards"]),
+                        "demo cards look like they were added before their payments")
 
 
 if __name__ == "__main__":

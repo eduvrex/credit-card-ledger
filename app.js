@@ -1,31 +1,50 @@
 const IS_BROWSER = typeof document !== "undefined";
 
-const els = IS_BROWSER ? {
-  overviewGrid: document.querySelector("#overview-grid"),
-  agendaList: document.querySelector("#agenda-list"),
-  activityList: document.querySelector("#activity-list"),
-  cardList: document.querySelector("#card-list"),
-  cardForm: document.querySelector("#card-form"),
-  paymentForm: document.querySelector("#payment-form"),
-  cancelEdit: document.querySelector("#cancel-edit"),
-  loadDemo: document.querySelector("#load-demo"),
-  exportData: document.querySelector("#export-data"),
-  paymentCard: document.querySelector("#payment-card"),
-  paymentDate: document.querySelector("#payment-date"),
-  appStatus: document.querySelector("#app-status"),
-  paymentCardInfo: document.querySelector("#payment-card-info"),
-  quickFills: document.querySelector("#quick-fills"),
-  payMinBtn: document.querySelector("#pay-min"),
-  payFullBtn: document.querySelector("#pay-full"),
-  motivationCallout: document.querySelector("#motivation-callout"),
-  feeForm: document.querySelector("#fee-form"),
-  feeCard: document.querySelector("#fee-card"),
-  feeDate: document.querySelector("#fee-date"),
-  feeAdjustBalance: document.querySelector("#fee-adjust-balance"),
-  feeAdjustHint: document.querySelector("#fee-adjust-hint"),
-  feeSubmitBtn: document.querySelector("#fee-submit"),
-  portfolioSimulator: document.querySelector("#portfolio-simulator"),
-} : {};
+const els = IS_BROWSER ? Object.fromEntries(Object.entries({
+  planControls: "#plan-controls",
+  budget: "#planner-budget",
+  slider: "#budget-slider",
+  sliderMin: "#slider-min",
+  sliderMax: "#slider-max",
+  planAnswer: "#plan-answer",
+  planNote: "#plan-note",
+  planChart: "#plan-chart",
+  goal: "#goal",
+  goalMonths: "#goal-months",
+  goalResult: "#goal-result",
+  useGoal: "#use-goal",
+  overviewGrid: "#overview-grid",
+  plannerSection: "#planner-section",
+  target: "#planner-target",
+  plannerResult: "#planner-result",
+  portfolioSimulator: "#portfolio-simulator",
+  cardList: "#card-list",
+  paymentsChart: "#payments-chart",
+  activityList: "#activity-list",
+  paymentDrawer: "#payment-drawer",
+  paymentForm: "#payment-form",
+  paymentCard: "#payment-card",
+  paymentAmount: "#payment-amount",
+  paymentDate: "#payment-date",
+  paymentCardInfo: "#payment-card-info",
+  quickFills: "#quick-fills",
+  payMinBtn: "#pay-min",
+  payFullBtn: "#pay-full",
+  feeForm: "#fee-form",
+  feeCard: "#fee-card",
+  feeDate: "#fee-date",
+  feeAdjustBalance: "#fee-adjust-balance",
+  feeAdjustHint: "#fee-adjust-hint",
+  feeSubmitBtn: "#fee-submit",
+  cardDrawer: "#card-drawer",
+  cardDrawerTitle: "#card-drawer-title",
+  cardForm: "#card-form",
+  cardSubmit: "#card-submit",
+  cancelEdit: "#cancel-edit",
+  loadDemo: "#load-demo",
+  exportData: "#export-data",
+  appStatus: "#app-status",
+}).map(([name, selector]) => [name, document.querySelector(selector)])) : {};
 
 let state = {
   cards: [],
@@ -35,6 +54,8 @@ let state = {
 };
 
 let isBusy = false;
+let budgetSuggested = false;
+let latestComparison = null; // redrawn when the window changes width
 let cardPanelState = { cardId: null, view: null, payments: {} };
 
 function boot() {
@@ -58,30 +79,46 @@ function bindEvents() {
   els.cancelEdit.addEventListener("click", resetCardForm);
 
   els.paymentCard.addEventListener("change", updatePaymentCardInfo);
-  document.querySelector("#payment-amount").addEventListener("input", updatePaymentCardInfo);
+  els.paymentAmount.addEventListener("input", updatePaymentCardInfo);
 
   els.payMinBtn.addEventListener("click", () => {
     const card = state.cards.find((c) => c.id === els.paymentCard.value);
-    if (card) document.querySelector("#payment-amount").value = card.minimumPayment;
+    if (card) fillPaymentAmount(Math.min(getOutstandingMinimum(card) || card.minimumPayment, card.balance));
   });
 
   els.payFullBtn.addEventListener("click", () => {
     const card = state.cards.find((c) => c.id === els.paymentCard.value);
-    if (card) document.querySelector("#payment-amount").value = card.balance;
+    if (card) fillPaymentAmount(card.balance);
   });
 
   els.loadDemo.addEventListener("click", async () => {
-    if (!window.confirm("Replace the current SQLite data with demo cards and payments?")) {
+    if (!window.confirm("Replace everything in this ledger with demo cards and payments?")) {
       return;
     }
 
-    await runMutation(() => request("/api/demo", { method: "POST" }), "Demo data loaded into SQLite.");
+    await runMutation(() => request("/api/demo", { method: "POST" }), "Demo data loaded.");
   });
 
   els.exportData.addEventListener("click", exportSnapshot);
 
-  document.querySelector("#planner-budget").addEventListener("input", renderPlanner);
-  document.querySelector("#planner-target").addEventListener("input", renderPlanner);
+  els.budget.addEventListener("input", () => {
+    saveBudget(readBudget());
+    renderPlan();
+  });
+  els.slider.addEventListener("input", () => setBudget(Number(els.slider.value)));
+  els.target.addEventListener("input", renderPlan);
+  els.goalMonths.addEventListener("change", () => renderGoal(readTargetUtil()));
+  els.useGoal.addEventListener("click", () => {
+    if (!els.useGoal.dataset.budget) return;
+    setBudget(Number(els.useGoal.dataset.budget));
+    els.planControls.scrollIntoView({ behavior: "smooth", block: "center" });
+  });
+  els.planNote.addEventListener("click", (event) => {
+    if (event.target.closest("[data-open-card]")) openCardForm();
+  });
+  new ResizeObserver(() => {
+    if (latestComparison && els.planChart.firstChild) drawPlanChart(latestComparison);
+  }).observe(els.planChart);
 
   els.feeAdjustBalance.addEventListener("change", updateFeeAdjustUI);
 
@@ -111,7 +148,7 @@ function bindEvents() {
     }
 
     if (action === "delete") {
-      if (!window.confirm("Delete this card and its payment history from the database?")) {
+      if (!window.confirm("Delete this card and its payment history?")) {
         return;
       }
 
@@ -126,10 +163,10 @@ function bindEvents() {
     if (action === "pay") {
       const card = state.cards.find((c) => c.id === id);
       els.paymentCard.value = id;
-      updatePaymentCardInfo();
-      if (card) document.querySelector("#payment-amount").value = card.minimumPayment;
-      els.paymentForm.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      setTimeout(() => document.querySelector("#payment-amount").focus(), 250);
+      els.paymentDrawer.open = true;
+      if (card) fillPaymentAmount(Math.min(getOutstandingMinimum(card) || card.minimumPayment, card.balance));
+      els.paymentAmount.focus({ preventScroll: true });
+      els.paymentDrawer.scrollIntoView({ behavior: "smooth", block: "nearest" });
       return;
     }
 
@@ -226,7 +263,7 @@ async function handlePaymentSubmit(event) {
         method: "POST",
         body: JSON.stringify(payload),
       }),
-    "Payment recorded in SQLite."
+    "Payment recorded."
   );
 
   if (!saved) return;
@@ -263,11 +300,16 @@ async function handleFeeSubmit(event) {
   updateFeeAdjustUI();
 }
 
+function fillPaymentAmount(amount) {
+  els.paymentAmount.value = roundAmount(Number(amount));
+  updatePaymentCardInfo();
+}
+
 function updateFeeAdjustUI() {
   const adjusting = els.feeAdjustBalance.checked;
   els.feeAdjustHint.textContent = adjusting
     ? "(will increase card balance)"
-    : "(balance stays the same — already included)";
+    : "(already in the balance)";
   els.feeSubmitBtn.textContent = adjusting ? "Add fee to balance" : "Record fee only";
 }
 
@@ -300,9 +342,9 @@ async function refreshState(successMessage = "") {
     if (successMessage) {
       setStatus(successMessage, "success");
     } else if (state.dbPath) {
-      setStatus(`Connected to local SQLite database at ${state.dbPath}.`, "ok");
+      setStatus(`Saved on this computer in ${state.dbPath}`, "ok");
     } else {
-      setStatus("Connected to local SQLite database.", "ok");
+      setStatus("Saved on this computer", "ok");
     }
   } catch (error) {
     render();
@@ -314,218 +356,311 @@ async function refreshState(successMessage = "") {
 }
 
 function render() {
+  renderPlan();
   renderOverview();
-  renderMotivation();
-  renderCharts();
-  renderAgenda();
   renderCards();
-  renderPlanner();
+  renderPaymentsChart();
   renderActivity();
   renderPaymentOptions();
 }
 
-function renderCharts() {
-  renderUtilizationChart();
-  renderPaymentsChart();
+/* ── The plan: when the balances reach zero ─────────────────────── */
+
+const BUDGET_KEY = "cc-ledger-monthly-budget";
+const GOAL_MONTHS = [3, 6, 9, 12, 18, 24, 36];
+const MAX_MONTHS = 600;
+
+function combinedMinimums(cards) {
+  return roundAmount(cards.reduce((sum, card) => sum + Math.min(Number(card.minimumPayment || 0), Number(card.balance || 0)), 0));
 }
 
-function renderUtilizationChart() {
-  const el = document.querySelector("#utilization-chart");
-  if (!el) return;
+function reachesZeroWithin(plan, months) {
+  return Boolean(plan) && plan.months !== null && plan.months <= months;
+}
 
-  const cards = getSortedCardsByDue().filter((c) => Number(c.creditLimit) > 0);
+// The smallest whole-dollar monthly payment that clears every card within `targetMonths`, highest rate first.
+// Null when there is nothing to pay off or the target is not a whole number of months.
+function budgetForMonths(targetMonths, targetUtil = 30, cards = state.cards, payments = state.payments, today = todayAtMidnight()) {
+  const owed = cards.reduce((sum, card) => sum + Number(card.balance || 0), 0);
+  if (owed <= 0 || !Number.isInteger(targetMonths) || targetMonths < 1) return null;
 
-  if (cards.length === 0) {
-    el.innerHTML = '<p class="empty-state">Add credit limits to cards to see this chart.</p>';
+  const works = (budget) => reachesZeroWithin(simulatePortfolioPayoff(budget, "avalanche", targetUtil, cards, payments, today), targetMonths);
+
+  // Paying everything plus one month of interest always works, so the answer is at or below `high`.
+  let low = 0;
+  let high = Math.ceil(cards.reduce((sum, card) => sum + Number(card.balance || 0) * (1 + Number(card.apr || 0) / 1200), 0)) + 1;
+  while (high - low > 1) {
+    const middle = Math.floor((low + high) / 2);
+    if (works(middle)) high = middle;
+    else low = middle;
+  }
+  return high;
+}
+
+// The chosen payment next to paying only today's combined minimum every month.
+// `interestSaved` and `monthsSaved` are null when the minimum alone never clears the balance.
+function comparePlanToMinimum(budget, targetUtil = 30, cards = state.cards, payments = state.payments, today = todayAtMidnight()) {
+  const simulate = (amount) => simulatePortfolioPayoff(amount, "avalanche", targetUtil, cards, payments, today);
+  const plan = simulate(budget);
+  const minimumPayment = combinedMinimums(cards);
+  const minimum = simulate(minimumPayment);
+  const comparable = Boolean(plan && minimum) && plan.months !== null && minimum.months !== null;
+  return {
+    plan,
+    minimum,
+    minimumPayment,
+    interestSaved: comparable ? roundAmount(minimum.totalInterest - plan.totalInterest) : null,
+    monthsSaved: comparable ? minimum.months - plan.months : null,
+  };
+}
+
+function formatDuration(months) {
+  const plural = (count, unit) => `${count} ${unit}${count === 1 ? "" : "s"}`;
+  const years = Math.floor(months / 12);
+  const rest = months % 12;
+  if (years === 0) return plural(rest, "month");
+  return rest === 0 ? plural(years, "year") : `${plural(years, "year")} ${plural(rest, "month")}`;
+}
+
+// How many months the chart covers: the whole minimum-only path when it fits, otherwise enough to show it is still going.
+function chartMonths(plan, minimum) {
+  const planMonths = plan && plan.months !== null ? plan.months : 0;
+  const minimumMonths = minimum && minimum.months !== null ? minimum.months : Infinity;
+  return Math.max(planMonths + 1, Math.min(minimumMonths, Math.max(60, planMonths * 3)));
+}
+
+// Month-end balances as stairs down to zero. The answer color is used once: for the months with nothing owed.
+function buildStairsSVG({ plan, minimum }, width, height, today = todayAtMidnight()) {
+  if (!plan || width < 50) return "";
+  const TOP = 26;
+  const BOTTOM = 30;
+  const FONT = 14;
+  const span = chartMonths(plan, minimum);
+  const done = plan.months !== null;
+  const planSteps = plan.schedule.slice(0, span + 1);
+  // The simulation stops once it is clear the balance won't fall. Carry its last step on, so the chart shows that.
+  const growth = done || planSteps.length < 2 ? 0 : planSteps.at(-1) - planSteps.at(-2);
+  while (!done && planSteps.length <= span) planSteps.push(planSteps.at(-1) + growth);
+  const minimumSteps = minimum ? minimum.schedule.slice(0, span + 1) : [];
+  const highest = Math.max(...planSteps, ...minimumSteps);
+  const floor = height - BOTTOM;
+  const x = (month) => (month / span) * width;
+  const y = (balance) => floor - (balance / highest) * (floor - TOP);
+  const stairs = (steps) => steps.slice(1).reduce(
+    (path, balance, i) => `${path}H${x(i + 1).toFixed(1)}V${y(balance).toFixed(1)}`,
+    `M0 ${y(steps[0]).toFixed(1)}`
+  );
+
+  const showMinimum = minimumSteps.length > 1 && (!done || minimum.months === null || minimum.months > plan.months * 1.15);
+  const end = done ? x(plan.months) : width;
+  const endLabel = (month) => `<text class="stairs__label" x="${width}" y="${height - 6}" text-anchor="end" font-size="${FONT}">${formatPayoffMonth(month, today)}</text>`;
+  const parts = [`<path class="stairs__floor" d="M0 ${floor}H${width}"/>`];
+
+  if (showMinimum) {
+    const at = Math.round(span * 0.45);
+    parts.push(`<path class="stairs__minimum" d="${stairs(minimumSteps)}"/>`);
+    if (minimumSteps[at] !== undefined && width > 420) {
+      parts.push(`<text class="stairs__label" x="${x(at) + 8}" y="${y(minimumSteps[at - 1]) - 8}" font-size="${FONT}">Minimum only</text>`);
+    }
+  }
+
+  parts.push(`<path class="stairs__plan" d="${stairs(planSteps)}"/>`);
+  parts.push(`<text class="stairs__label" x="0" y="${TOP - 10}" font-size="${FONT}">${formatCurrency(planSteps[0])}</text>`);
+  parts.push(`<text class="stairs__label" x="0" y="${height - 6}" font-size="${FONT}">Today</text>`);
+
+  if (done) {
+    const label = formatPayoffMonth(plan.months, today);
+    const anchor = end > width - 70 ? "end" : end < 110 ? "start" : "middle";
+    const labelX = anchor === "start" ? Math.max(end, 56) : anchor === "end" ? width : end;
+    parts.push(`<path class="stairs__free" d="M${end.toFixed(1)} ${floor}H${width}"/>`);
+    parts.push(`<text class="stairs__label stairs__label--free" x="${labelX.toFixed(1)}" y="${height - 6}" text-anchor="${anchor}" font-size="${FONT}">${label}</text>`);
+    if (showMinimum && minimum.months === span && labelX < width - 200) parts.push(endLabel(span));
+  } else if (showMinimum && minimum.months === span) {
+    parts.push(endLabel(span));
+  }
+
+  const summary = done
+    ? `The balance falls from ${formatCurrency(planSteps[0])} to zero in ${formatDuration(plan.months)}.`
+    : `The balance starts at ${formatCurrency(planSteps[0])} and does not reach zero.`;
+  return `<svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="${summary}">${parts.join("")}</svg>`;
+}
+
+function readBudget() {
+  return Math.max(0, parseFloat(els.budget.value) || 0);
+}
+
+function readTargetUtil() {
+  return Math.max(1, Math.min(100, parseFloat(els.target.value) || 30));
+}
+
+function saveBudget(budget) {
+  try {
+    window.localStorage.setItem(BUDGET_KEY, String(budget));
+  } catch {
+    // Private windows can refuse storage. The plan still works, it just isn't remembered.
+  }
+}
+
+function loadBudget() {
+  try {
+    return parseFloat(window.localStorage.getItem(BUDGET_KEY)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function setBudget(budget) {
+  els.budget.value = budget;
+  saveBudget(budget);
+  renderPlan();
+}
+
+function renderPlan() {
+  const owed = roundAmount(state.cards.reduce((sum, card) => sum + Number(card.balance || 0), 0));
+  const hasDebt = owed > 0;
+  els.planControls.hidden = !hasDebt;
+  els.goal.hidden = !hasDebt;
+  els.plannerSection.hidden = !hasDebt;
+
+  if (!hasDebt) {
+    els.planAnswer.textContent = state.cards.length === 0 ? "Add a card to find out." : "You already are.";
+    els.planAnswer.classList.toggle("is-waiting", state.cards.length === 0);
+    els.planNote.innerHTML = state.cards.length === 0
+      ? `<p>Enter a balance, a rate and a minimum payment, or load the demo to look around.</p><button class="button" type="button" data-open-card>Add your first card</button>`
+      : `<p>Nothing is owed on any card.</p>`;
+    els.planChart.innerHTML = "";
     return;
   }
 
-  const ROW_H = 28;
-  const GAP = 9;
-  const LABEL_W = 108;
-  const BAR_W = 210;
-  const totalH = GAP + cards.length * (ROW_H + GAP) + 14;
-  const W = LABEL_W + BAR_W + 38;
-  const thirtyX = LABEL_W + (30 / 100) * BAR_W;
-
-  let svg = `<svg viewBox="0 0 ${W} ${totalH}" style="width:100%;height:auto;overflow:visible" aria-hidden="true">`;
-
-  svg += `
-    <line x1="${thirtyX}" y1="0" x2="${thirtyX}" y2="${totalH - 12}"
-          stroke="currentColor" stroke-width="1" stroke-dasharray="3,3" opacity="0.22"/>
-    <text x="${thirtyX + 3}" y="${totalH - 1}" font-size="9" fill="currentColor" opacity="0.32" font-family="inherit">30%</text>
-  `;
-
-  cards.forEach((card, i) => {
-    const util = Math.min(100, Math.round((Number(card.balance) / Number(card.creditLimit)) * 100));
-    const filledW = (util / 100) * BAR_W;
-    const y = GAP + i * (ROW_H + GAP);
-    const pad = 3;
-    const name = card.name.length > 15 ? card.name.slice(0, 14) + "…" : card.name;
-    const color = util > 70 ? "var(--danger)" : util > 30 ? "var(--accent)" : "var(--accent-2)";
-
-    svg += `
-      <text x="${LABEL_W - 7}" y="${y + ROW_H / 2 + 4}" text-anchor="end" font-size="11"
-            fill="currentColor" opacity="0.65" font-family="inherit">${escapeHtml(name)}</text>
-      <rect x="${LABEL_W}" y="${y + pad}" width="${BAR_W}" height="${ROW_H - pad * 2}" rx="4"
-            style="fill:currentColor;opacity:0.07"/>
-      ${filledW > 0 ? `<rect x="${LABEL_W}" y="${y + pad}" width="${filledW}" height="${ROW_H - pad * 2}" rx="4"
-            style="fill:${color};opacity:0.88"/>` : ""}
-      <text x="${LABEL_W + BAR_W + 6}" y="${y + ROW_H / 2 + 4}" font-size="10"
-            fill="currentColor" opacity="0.5" font-family="inherit">${util}%</text>
-    `;
-  });
-
-  svg += "</svg>";
-  el.innerHTML = svg;
-}
-
-function renderPaymentsChart() {
-  const el = document.querySelector("#payments-chart");
-  if (!el) return;
-
-  const now = new Date();
-  const months = [];
-  for (let i = 5; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    months.push({
-      key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`,
-      label: d.toLocaleString("en-US", { month: "short" }),
-      paid: 0,
-      fees: 0,
-    });
+  // First visit: suggest the payment that finishes in a year. Only once, so the box can be cleared and retyped.
+  if (!budgetSuggested) {
+    budgetSuggested = true;
+    els.budget.value = loadBudget() || Math.max(budgetForMonths(12) || 0, Math.ceil(combinedMinimums(state.cards)));
   }
 
-  state.payments.forEach((p) => {
-    const b = months.find((m) => m.key === p.date.substring(0, 7));
-    if (b) b.paid += Number(p.amount);
-  });
-  state.fees.forEach((f) => {
-    const b = months.find((m) => m.key === f.date.substring(0, 7));
-    if (b) b.fees += Number(f.amount);
-  });
+  const budget = readBudget();
+  const targetUtil = readTargetUtil();
+  const comparison = comparePlanToMinimum(budget, targetUtil);
+  const { plan, minimum, minimumPayment, interestSaved, monthsSaved } = comparison;
+  syncSlider(budget, minimumPayment, owed);
 
-  const maxVal = Math.max(...months.map((m) => m.paid + m.fees), 1);
-  const CHART_H = 80;
-  const CHART_W = 260;
-  const PAD_BOTTOM = 18;
-  const H = CHART_H + PAD_BOTTOM;
-  const colW = CHART_W / months.length;
-  const gap = 2;
-  const totalBarW = colW - 8;
-  const bw = Math.max((totalBarW - gap) / 2, 4);
-
-  let svg = `<svg viewBox="0 0 ${CHART_W} ${H}" style="width:100%;height:auto;overflow:visible" aria-hidden="true">`;
-
-  // Legend
-  svg += `
-    <rect x="0" y="0" width="8" height="8" rx="2" style="fill:var(--accent-2);opacity:0.8"/>
-    <text x="11" y="8" font-size="8" fill="currentColor" opacity="0.45" font-family="inherit">Payments</text>
-    <rect x="70" y="0" width="8" height="8" rx="2" style="fill:var(--danger);opacity:0.8"/>
-    <text x="81" y="8" font-size="8" fill="currentColor" opacity="0.45" font-family="inherit">Fees</text>
-  `;
-
-  const chartOffsetY = 14;
-
-  months.forEach((m, i) => {
-    const colX = i * colW + (colW - totalBarW) / 2;
-    const payH = m.paid > 0 ? Math.max(4, (m.paid / maxVal) * (CHART_H - chartOffsetY)) : 0;
-    const feeH = m.fees > 0 ? Math.max(4, (m.fees / maxVal) * (CHART_H - chartOffsetY)) : 0;
-    const baseline = CHART_H;
-
-    // floor line
-    svg += `<rect x="${colX}" y="${baseline - 1}" width="${totalBarW}" height="1" style="fill:currentColor;opacity:0.08"/>`;
-
-    // payment bar (left)
-    if (payH > 0) {
-      svg += `<rect x="${colX}" y="${baseline - payH}" width="${bw}" height="${payH}" rx="2" style="fill:var(--accent-2);opacity:0.82"/>`;
+  els.planAnswer.classList.remove("is-waiting");
+  const notes = [];
+  if (!plan) {
+    els.planAnswer.textContent = "Enter an amount.";
+    els.planAnswer.classList.add("is-waiting");
+  } else if (plan.months === null) {
+    els.planAnswer.textContent = "Not at this rate.";
+    els.planAnswer.classList.add("is-waiting");
+    notes.push(`${formatCurrency(monthlyInterest(state.cards))} of interest is added every month, so ${formatCurrency(budget)} doesn't bring the balance down.`);
+  } else {
+    els.planAnswer.textContent = `In ${formatDuration(plan.months)}.`;
+    notes.push(`You'd pay <strong>${formatCurrency(plan.totalInterest)}</strong> in interest and finish in ${formatPayoffMonth(plan.months)}.`);
+    if (minimum && minimum.months === null) {
+      notes.push(`Paying only the ${formatCurrency(minimumPayment)} minimum would never clear these cards.`);
+    } else if (monthsSaved > 0) {
+      notes.push(`Paying only the ${formatCurrency(minimumPayment)} minimum would take ${formatDuration(minimum.months)} and cost <strong>${formatCurrency(interestSaved)}</strong> more.`);
     }
+    const more = simulatePortfolioPayoff(budget + 50, "avalanche", targetUtil);
+    const extra = more && more.months !== null ? roundAmount(plan.totalInterest - more.totalInterest) : 0;
+    if (plan.months > 1 && extra > 0) notes.push(`Another $50 a month would save ${formatCurrency(extra)} more.`);
+  }
+  if (budget > 0 && budget < minimumPayment) {
+    notes.push(`<span class="is-warning">This is below your combined minimums of ${formatCurrency(minimumPayment)}. Late fees aren't included.</span>`);
+  }
+  els.planNote.innerHTML = notes.map((note) => `<p>${note}</p>`).join("");
 
-    // fee bar (right)
-    if (feeH > 0) {
-      svg += `<rect x="${colX + bw + gap}" y="${baseline - feeH}" width="${bw}" height="${feeH}" rx="2" style="fill:var(--danger);opacity:0.82"/>`;
-    }
-
-    svg += `<text x="${colX + totalBarW / 2}" y="${H - 2}" text-anchor="middle" font-size="9"
-                  fill="currentColor" opacity="0.4" font-family="inherit">${m.label}</text>`;
-  });
-
-  svg += "</svg>";
-  el.innerHTML = svg;
+  drawPlanChart(comparison);
+  renderGoal(targetUtil);
+  renderMonth(budget, targetUtil);
+  renderOrder(budget, targetUtil, comparison);
 }
 
+function drawPlanChart(comparison) {
+  latestComparison = comparison;
+  const width = Math.floor(els.planChart.clientWidth);
+  els.planChart.innerHTML = buildStairsSVG(comparison, width, Math.round(Math.max(220, Math.min(380, width * 0.5))));
+}
+
+function syncSlider(budget, minimumPayment, owed) {
+  const min = Math.max(10, Math.ceil(minimumPayment / 10) * 10);
+  const max = Math.max(min + 100, Math.ceil(owed / 3 / 50) * 50);
+  els.slider.min = min;
+  els.slider.max = max;
+  els.slider.step = Math.max(10, Math.round((max - min) / 100 / 10) * 10);
+  els.slider.value = Math.max(min, Math.min(max, budget));
+  els.sliderMin.textContent = `$${min.toLocaleString("en-US")}`;
+  els.sliderMax.textContent = `$${max.toLocaleString("en-US")}`;
+}
+
+function renderGoal(targetUtil) {
+  if (els.goalMonths.options.length === 0) {
+    els.goalMonths.innerHTML = GOAL_MONTHS
+      .map((months) => `<option value="${months}"${months === 12 ? " selected" : ""}>${formatDuration(months)} (${formatPayoffMonth(months)})</option>`)
+      .join("");
+  }
+  const budget = budgetForMonths(Number(els.goalMonths.value), targetUtil);
+  els.goalResult.innerHTML = budget === null ? "" : `Pay <strong>${wholeDollars(budget)}</strong> a month.`;
+  els.useGoal.dataset.budget = budget ?? "";
+}
+
+function monthlyInterest(cards) {
+  return cards.reduce((sum, card) => sum + Number(card.balance || 0) * Number(card.apr || 0) / 1200, 0);
+}
+
+/* ── The figures under the plan ─────────────────────────────────── */
+
 function renderOverview() {
-  const sortedCards = getSortedCardsByDue();
-  const overdueCards = sortedCards.filter((c) => c.overdue);
-  const totalBalance = state.cards.reduce((sum, card) => sum + Number(card.balance || 0), 0);
-  const totalMinimums = state.cards.reduce((sum, card) => sum + getOutstandingMinimum(card), 0);
-  const nextCard = sortedCards.find((c) => !c.overdue) || sortedCards[0];
-  const totalLimit = state.cards.reduce((sum, card) => sum + Number(card.creditLimit || 0), 0);
-  const rawUtil = totalLimit > 0 ? Math.round((totalBalance / totalLimit) * 100) : null;
-  const utilization = rawUtil !== null ? `${rawUtil}%` : "N/A";
-  const dueSoonTotal = sortedCards
-    .filter(({ nextDueDate }) => daysBetween(todayAtMidnight(), nextDueDate) <= 14)
-    .reduce((sum, card) => sum + getOutstandingMinimum(card), 0);
+  if (state.cards.length === 0) {
+    els.overviewGrid.innerHTML = "";
+    return;
+  }
 
-  const totalToHealthy = state.cards.reduce((sum, card) => {
-    if (!card.creditLimit) return sum;
-    return sum + Math.max(0, Number(card.balance) - card.creditLimit * 0.30);
-  }, 0);
-  const annualInterest = state.cards.reduce((sum, card) => {
-    if (!card.apr || !card.balance) return sum;
-    return sum + Number(card.balance) * Number(card.apr) / 100;
-  }, 0);
+  const sorted = getSortedCardsByDue();
+  const overdue = sorted.filter((card) => card.overdue);
+  const overdueTotal = overdue.reduce((sum, card) => sum + getOutstandingMinimum(card), 0);
+  const minimums = state.cards.reduce((sum, card) => sum + getOutstandingMinimum(card), 0);
+  const balance = state.cards.reduce((sum, card) => sum + Number(card.balance || 0), 0);
+  const interest = monthlyInterest(state.cards);
+  const goals = getUtilizationGoals(state.cards);
+  const missingApr = state.cards.filter((card) => card.apr === null || card.apr === undefined).length;
 
-  const utilUrgency = rawUtil === null ? null : rawUtil > 70 ? "high" : rawUtil > 30 ? "medium" : "low";
-  const utilHint = rawUtil === null
-    ? "Add credit limits to calculate this"
-    : rawUtil > 30
-      ? `Pay ${formatCurrency(totalToHealthy)} to reach 30%`
-      : `${formatCurrency(totalLimit - totalBalance)} available · you're in good shape`;
-
-  const interestValue = annualInterest > 0 ? `${formatCurrency(annualInterest / 12)}/mo` : "—";
-  const interestHint = annualInterest > 0
-    ? `${formatCurrency(annualInterest)}/year just to carry these balances`
-    : "Add APR to cards to see this";
-
-  const metrics = [
+  const facts = [
     {
-      value: formatCurrency(totalBalance),
-      label: "Total card balance",
-      hint: `${state.cards.length} tracked card${state.cards.length === 1 ? "" : "s"}`,
+      term: "Owed",
+      value: formatCurrency(balance),
+      detail: `on ${state.cards.length} card${state.cards.length === 1 ? "" : "s"}`,
     },
+    overdue.length > 0
+      ? {
+          term: "Overdue",
+          value: formatCurrency(overdueTotal),
+          detail: overdue.map((card) => escapeHtml(card.name)).join(", "),
+          alert: true,
+        }
+      : { term: "Minimums still due", value: formatCurrency(minimums), detail: minimums > 0 ? "this cycle" : "all covered this cycle" },
     {
-      value: overdueCards.length > 0 ? `${overdueCards.length} overdue` : formatCurrency(totalMinimums),
-      label: overdueCards.length > 0 ? "Missed payments" : "Minimums this cycle",
-      hint: overdueCards.length > 0
-        ? `${formatCurrency(overdueCards.reduce((s, c) => s + getOutstandingMinimum(c), 0))} still needed to get current`
-        : `${formatCurrency(dueSoonTotal)} due in the next 14 days`,
-      urgency: overdueCards.length > 0 ? "high" : null,
+      term: "Interest this month",
+      value: formatCurrency(interest),
+      detail: missingApr > 0 ? `${missingApr} card${missingApr === 1 ? " has" : "s have"} no rate yet` : "at today's balances",
     },
-    {
-      value: utilization,
-      label: "Combined utilization",
-      hint: utilHint,
-      urgency: utilUrgency,
-    },
-    {
-      value: interestValue,
-      label: "Interest burn",
-      hint: interestHint,
-      urgency: annualInterest > 0 ? (annualInterest / 12 > 100 ? "high" : "medium") : null,
-    },
+    goals
+      ? {
+          term: "Credit used",
+          value: `${goals.rawUtil}%`,
+          detail: goals.nextMilestone === undefined
+            ? "under the usual 30% mark"
+            : `${formatCurrency(goals.toNextMilestone)} gets every card under ${goals.nextMilestone}%`,
+        }
+      : { term: "Credit used", value: "—", detail: "add credit limits to see this" },
   ];
 
-  els.overviewGrid.innerHTML = metrics
-    .map(
-      (metric) => `
-        <article class="metric"${metric.urgency ? ` data-urgency="${metric.urgency}"` : ""}>
-          <span class="metric__value">${metric.value}</span>
-          <span class="metric__label">${metric.label}</span>
-          <span class="metric__hint">${metric.hint}</span>
-        </article>
-      `
-    )
+  els.overviewGrid.innerHTML = facts
+    .map(({ term, value, detail, alert }) => `
+      <div class="fact${alert ? " fact--alert" : ""}">
+        <dt>${term}</dt>
+        <dd><strong>${value}</strong><span>${detail}</span></dd>
+      </div>`)
     .join("");
 }
 
@@ -555,94 +690,6 @@ function getUtilizationGoals(cards) {
   return { rawUtil, totalToHealthy, annualInterest, nextMilestone, toNextMilestone };
 }
 
-function renderMotivation() {
-  if (!els.motivationCallout) return;
-
-  const goals = state.cards.length === 0 ? null : getUtilizationGoals(state.cards);
-  if (!goals) {
-    els.motivationCallout.innerHTML = "";
-    return;
-  }
-
-  const { rawUtil, totalToHealthy, annualInterest, nextMilestone, toNextMilestone } = goals;
-
-  if (rawUtil <= 30) {
-    els.motivationCallout.dataset.tone = "good";
-    els.motivationCallout.innerHTML = `
-      <div class="motivation__icon">✦</div>
-      <div class="motivation__body">
-        <strong>Below 30% — strong credit position.</strong>
-        <span>This is the sweet spot. Lenders see low utilization as a sign of financial discipline.</span>
-      </div>
-    `;
-    return;
-  }
-
-  const interestLine = annualInterest > 0
-    ? `<span class="motivation__interest">Carrying this balance costs <strong>${formatCurrency(annualInterest / 12)}/month</strong> in interest — ${formatCurrency(annualInterest)}/year.</span>`
-    : "";
-
-  els.motivationCallout.dataset.tone = rawUtil > 70 ? "urgent" : "warn";
-  els.motivationCallout.innerHTML = `
-    <div class="motivation__body">
-      <strong>${rawUtil}% utilization is hurting your credit score.</strong>
-      ${interestLine}
-    </div>
-    <div class="motivation__milestones">
-      <div class="motivation__milestone motivation__milestone--next">
-        <span>Next goal · get below ${nextMilestone}%</span>
-        <strong>Pay ${formatCurrency(toNextMilestone)}</strong>
-      </div>
-      <div class="motivation__milestone">
-        <span>Debt-healthy · reach 30%</span>
-        <strong>Pay ${formatCurrency(totalToHealthy)}</strong>
-      </div>
-    </div>
-  `;
-}
-
-function renderAgenda() {
-  const sorted = getSortedCardsByDue();
-
-  if (sorted.length === 0) {
-    els.agendaList.innerHTML = `<p class="empty-state">No cards in SQLite yet. Add your first account below.</p>`;
-    return;
-  }
-
-  els.agendaList.innerHTML = sorted
-    .map((card) => {
-      const displayDate = card.overdue ? getLastDueDate(card.dueDay) : card.nextDueDate;
-      const dueAmount = card.overdue ? getOutstandingMinimum(card) : card.minimumPayment;
-      const days = daysBetween(todayAtMidnight(), card.nextDueDate);
-      const pillClass = card.overdue ? "pill is-overdue"
-        : days <= 3 ? "pill is-urgent"
-        : days <= 10 ? "pill"
-        : "pill is-safe";
-      const daysLabel = card.overdue ? "Overdue"
-        : days === 0 ? "Due today"
-        : days === 1 ? "Due tomorrow"
-        : `${days} days left`;
-
-      return `
-        <article class="agenda-item${card.overdue ? " is-overdue" : ""}">
-          <div class="agenda-item__date">
-            <span class="agenda-item__month">${displayDate.toLocaleString("en-US", { month: "short" })}</span>
-            <span class="agenda-item__day">${displayDate.getDate()}</span>
-          </div>
-          <div class="agenda-item__body">
-            <strong>${escapeHtml(card.name)}</strong>
-            <p class="agenda-item__meta">${escapeHtml(card.issuer)} · ${formatCurrency(card.balance)}</p>
-          </div>
-          <div class="agenda-item__amount">
-            <span>${formatCurrency(dueAmount)}</span>
-            <span class="${pillClass}">${daysLabel}</span>
-          </div>
-        </article>
-      `;
-    })
-    .join("");
-}
-
 function calcPayoff(balance, apr, monthlyPayment) {
   if (balance <= 0) return { months: 0, totalInterest: 0, schedule: [0] };
   if (monthlyPayment <= 0) return null;
@@ -663,83 +710,17 @@ function calcPayoff(balance, apr, monthlyPayment) {
   return null; // payment can't cover interest
 }
 
-function buildPayoffChartSVG(schedule) {
-  if (!schedule || schedule.length < 2) return "";
-  const W = 340, H = 72, PL = 8, PR = 8, PT = 6, PB = 18;
-  const cW = W - PL - PR, cH = H - PT - PB;
-  const maxBal = schedule[0];
-  const n = schedule.length - 1;
-  if (n === 0 || maxBal === 0) return "";
-
-  const px = (i) => (PL + (i / n) * cW).toFixed(1);
-  const py = (b) => (PT + cH - (b / maxBal) * cH).toFixed(1);
-
-  const points = schedule.map((b, i) => `${px(i)},${py(b)}`);
-  const linePath = `M${points.join("L")}`;
-  const areaPath = `${linePath}L${px(n)},${(PT + cH).toFixed(1)}L${PL},${(PT + cH).toFixed(1)}Z`;
-
-  let markers = "";
-  for (let yr = 1; yr * 12 <= n; yr++) {
-    const x = px(yr * 12);
-    markers += `<line x1="${x}" y1="${PT}" x2="${x}" y2="${PT + cH}" stroke="currentColor" stroke-width="0.5" opacity="0.12"/>`;
-    markers += `<text x="${x}" y="${H - 3}" text-anchor="middle" font-size="8" fill="currentColor" opacity="0.28" font-family="inherit">yr${yr}</text>`;
-  }
-
-  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block" aria-hidden="true">
-    ${markers}
-    <path d="${areaPath}" style="fill:var(--accent-2);opacity:0.12"/>
-    <path d="${linePath}" fill="none" style="stroke:var(--accent-2);stroke-width:1.8;opacity:0.75"/>
-    <circle cx="${PL}" cy="${py(schedule[0])}" r="3" style="fill:var(--accent-2);opacity:0.65"/>
-    <circle cx="${px(n)}" cy="${(PT + cH).toFixed(1)}" r="3" style="fill:var(--accent-2);opacity:0.65"/>
-  </svg>`;
-}
-
 function buildPayoffResultHTML(card) {
-  const monthlyPayment = cardPanelState.payments[card.id] ?? Number(card.minimumPayment);
-  const apr = Number(card.apr || 0);
+  const payment = cardPanelState.payments[card.id] ?? Number(card.minimumPayment);
   const balance = Number(card.balance);
-  const monthlyInterest = apr > 0 && balance > 0 ? balance * apr / 100 / 12 : 0;
-  const result = calcPayoff(balance, apr, monthlyPayment);
+  const result = calcPayoff(balance, Number(card.apr || 0), payment);
 
-  const interestNote = apr > 0
-    ? `<p class="panel-interest-note">At ${apr}% APR — <strong>${formatCurrency(monthlyInterest)}</strong> accrues in interest this month at current balance.</p>`
-    : "";
-
+  if (result && result.months === 0) return `<p>Nothing is owed on this card.</p>`;
   if (!result) {
-    return `
-      ${interestNote}
-      <p class="panel-empty">At ${formatCurrency(monthlyPayment)}/mo the payment doesn't cover the ${formatCurrency(monthlyInterest)} monthly interest. Increase the payment to make progress.</p>`;
+    return `<p>${formatCurrency(monthlyInterest([card]))} of interest is added every month, so ${formatCurrency(payment)} doesn't bring this balance down.</p>`;
   }
-
-  if (result.months === 0) {
-    return `<p class="panel-empty">Balance is already $0.</p>`;
-  }
-
-  const payoffDateStr = formatPayoffMonth(result.months);
-  const yrs = Math.floor(result.months / 12);
-  const mos = result.months % 12;
-  const timeLabel = yrs > 0
-    ? `${yrs}y ${mos > 0 ? mos + "m" : ""}`.trim()
-    : `${mos} month${mos !== 1 ? "s" : ""}`;
-
-  return `
-    ${interestNote}
-    <div class="payoff-stats">
-      <div class="payoff-stat">
-        <span class="payoff-stat__value">${timeLabel}</span>
-        <span class="payoff-stat__label">to pay off</span>
-      </div>
-      <div class="payoff-stat">
-        <span class="payoff-stat__value">${payoffDateStr}</span>
-        <span class="payoff-stat__label">payoff date</span>
-      </div>
-      ${result.totalInterest > 0 ? `
-      <div class="payoff-stat">
-        <span class="payoff-stat__value payoff-stat__value--interest">${formatCurrency(result.totalInterest)}</span>
-        <span class="payoff-stat__label">total interest paid</span>
-      </div>` : ""}
-    </div>
-    <div class="payoff-chart">${buildPayoffChartSVG(result.schedule)}</div>`;
+  const interest = result.totalInterest > 0 ? `, with <strong>${formatCurrency(result.totalInterest)}</strong> in interest` : "";
+  return `<p>Paid off in <strong class="is-free">${formatDuration(result.months)}</strong>, by ${formatPayoffMonth(result.months)}${interest}.</p>`;
 }
 
 function simulatePortfolioPayoff(monthlyBudget, strategy, targetUtil, cardsInput = state.cards, payments = state.payments, today = todayAtMidnight()) {
@@ -906,152 +887,45 @@ function allocateSimulationBudget(cards, monthlyBudget, strategy, targetUtil, in
   return roundAmount(monthlyBudget - remaining);
 }
 
-function formatMonthsToLabel(months) {
-  if (months === 0) return "Paid off";
-  const yrs = Math.floor(months / 12);
-  const mos = months % 12;
-  return yrs > 0
-    ? `${yrs}y ${mos > 0 ? `${mos}m` : ""}`.trim()
-    : `${mos} month${mos !== 1 ? "s" : ""}`;
-}
-
 // Build the target month from its first day. Calling setMonth() on the 31st would overflow into the next month.
 function formatPayoffMonth(months, from = new Date()) {
   const payoffDate = new Date(from.getFullYear(), from.getMonth() + months, 1);
   return payoffDate.toLocaleDateString("en-US", { month: "long", year: "numeric" });
 }
 
-function renderPortfolioSimulator(monthlyBudget, targetUtil) {
-  if (!els.portfolioSimulator) return;
-
-  if (state.cards.length === 0) {
-    els.portfolioSimulator.innerHTML = `<p class="empty-state">Add cards to compare full payoff strategies.</p>`;
-    return;
-  }
-
-  if (monthlyBudget <= 0) {
-    els.portfolioSimulator.innerHTML = `<p class="empty-state">Enter a monthly budget above to simulate payoff strategies.</p>`;
-    return;
-  }
-
-  const totalMinimums = roundAmount(state.cards.reduce((sum, card) => sum + Math.min(Number(card.minimumPayment || 0), Number(card.balance || 0)), 0));
-  const strategies = [
-    {
-      id: "hybrid",
-      label: "Hybrid",
-      description: "Overdue and fee-risk protection first, then utilization cliffs, then APR.",
-    },
-    {
-      id: "avalanche",
-      label: "Avalanche",
-      description: "Minimums first, then every extra dollar to the highest APR balance.",
-    },
-    {
-      id: "utilization",
-      label: "Util first",
-      description: "Minimums first, then the most over-limit and score-heavy utilization balances.",
-    },
-  ].map((meta) => ({
-    ...meta,
-    result: simulatePortfolioPayoff(monthlyBudget, meta.id, targetUtil),
-  }));
-
-  const feasible = strategies.filter((item) => item.result && item.result.months !== null);
-  const best = feasible
-    .slice()
-    .sort((a, b) => a.result.totalInterest - b.result.totalInterest || a.result.months - b.result.months)[0];
-
-  const summaryLine = best
-    ? `${best.label} has the lowest projected interest cost at ${formatCurrency(best.result.totalInterest)} and pays everything off by ${formatPayoffMonth(best.result.months)}.`
-    : "At this monthly budget, none of the compared strategies reaches full payoff in the projection window.";
-
-  const minimumWarning = monthlyBudget < totalMinimums
-    ? `<p>Budget is below the current combined minimums of ${formatCurrency(totalMinimums)}. Late fees are not simulated here.</p>`
-    : "";
-
-  const cards = strategies
-    .map(({ id, label, description, result }) => {
-      const isBest = best && best.id === id;
-      if (!result) {
-        return `<article class="portfolio-card"><div class="portfolio-card__top"><div><strong>${label}</strong><span class="portfolio-card__desc">${description}</span></div></div><p class="portfolio-card__warning">Enter a monthly budget to run this simulation.</p></article>`;
-      }
-
-      const timeValue = result.months === null ? "Not reached" : formatMonthsToLabel(result.months);
-      const payoffValue = result.months === null ? "Beyond model" : formatPayoffMonth(result.months);
-      const utilValue = result.utilAfter12 == null ? "N/A" : `${result.utilAfter12}%`;
-      const warning = result.warning ? `<p class="portfolio-card__warning">${result.warning}</p>` : "";
-
-      return `
-        <article class="portfolio-card${isBest ? " is-best" : ""}">
-          <div class="portfolio-card__top">
-            <div>
-              <strong>${label}</strong>
-              <span class="portfolio-card__desc">${description}</span>
-            </div>
-            ${isBest ? `<span class="portfolio-card__tag">Best cost</span>` : ""}
-          </div>
-          <div class="portfolio-card__stats">
-            <div class="portfolio-card__stat">
-              <span class="portfolio-card__stat-value">${timeValue}</span>
-              <span class="portfolio-card__stat-label">to payoff</span>
-            </div>
-            <div class="portfolio-card__stat">
-              <span class="portfolio-card__stat-value">${utilValue}</span>
-              <span class="portfolio-card__stat-label">12-mo util</span>
-            </div>
-            <div class="portfolio-card__stat">
-              <span class="portfolio-card__stat-value portfolio-card__stat-value--interest">${formatCurrency(result.totalInterest)}</span>
-              <span class="portfolio-card__stat-label">interest paid</span>
-            </div>
-          </div>
-          <div class="payoff-chart">${buildPayoffChartSVG(result.schedule)}</div>
-          <div class="portfolio-card__desc">Projected payoff date: ${payoffValue}</div>
-          ${warning}
-        </article>`;
-    })
-    .join("");
-
-  els.portfolioSimulator.innerHTML = `
-    <div class="portfolio-sim">
-      <div class="portfolio-sim__summary">
-        <strong>Monthly payoff comparison</strong>
-        <span>${summaryLine}</span>
-        <span>Simulation uses ${formatCurrency(monthlyBudget)}/month against ${formatCurrency(totalMinimums)} in current minimums.</span>
-        ${minimumWarning}
-      </div>
-      <div class="portfolio-sim__grid">${cards}</div>
-    </div>`;
-}
-
 function buildHistoryPanelHTML(card) {
   const items = [
-    ...state.payments.filter((p) => p.cardId === card.id).map((p) => ({ ...p, _kind: "payment" })),
-    ...state.fees.filter((f) => f.cardId === card.id).map((f) => ({ ...f, _kind: "fee" })),
+    ...state.payments.filter((p) => p.cardId === card.id).map((p) => ({ ...p, isFee: false })),
+    ...state.fees.filter((f) => f.cardId === card.id).map((f) => ({ ...f, isFee: true })),
   ].sort((a, b) => b.date.localeCompare(a.date));
 
-  if (items.length === 0) {
-    return `<p class="panel-empty">No payments or fees recorded for this card yet.</p>`;
-  }
+  if (items.length === 0) return `<p>No payments or fees recorded for this card yet.</p>`;
 
-  return `<div class="panel-history-list">` + items.map((item) => {
-    const dateStr = formatDate(new Date(item.date + "T00:00:00"));
-    if (item._kind === "fee") {
-      const typeLabel = feeTypeLabel(item.type);
-      const adjNote = item.balanceAdjusted === false ? " · already in balance" : "";
-      return `
-        <div class="panel-history-item panel-history-item--fee">
-          <span class="panel-history-item__date">${dateStr}</span>
-          <span class="panel-history-item__label">${typeLabel}${adjNote}${item.note ? " · " + escapeHtml(item.note) : ""}</span>
-          <span class="panel-history-item__amount panel-history-item__amount--fee">+${formatCurrency(item.amount)}</span>
-        </div>`;
-    }
+  return `<ul class="rows rows--tight">${items.map((item) => {
+    const details = [
+      item.isFee ? feeTypeLabel(item.type) : "Payment",
+      item.isFee && item.balanceAdjusted === false ? "already in the balance" : "",
+      item.note ? escapeHtml(item.note) : "",
+    ].filter(Boolean).join(", ");
     return `
-      <div class="panel-history-item">
-        <span class="panel-history-item__date">${dateStr}</span>
-        <span class="panel-history-item__label">${item.note ? escapeHtml(item.note) : "Payment"}</span>
-        <span class="panel-history-item__amount">-${formatCurrency(item.amount)}</span>
-      </div>`;
-  }).join("") + `</div>`;
+      <li>
+        <div><strong>${formatDate(new Date(`${item.date}T00:00:00`))}</strong><span>${details}</span></div>
+        <span class="amount${item.isFee ? " is-alert" : ""}">${item.isFee ? "+" : "−"}${formatCurrency(item.amount)}</span>
+      </li>`;
+  }).join("")}</ul>`;
+}
+
+function describeDue(card) {
+  if (Number(card.balance) <= 0) return { text: "Nothing due", tone: "" };
+  if (card.overdue) {
+    return { text: `${formatCurrency(getOutstandingMinimum(card))} overdue since ${formatShortDate(getLastDueDate(card.dueDay))}`, tone: "is-alert" };
+  }
+  const days = daysBetween(todayAtMidnight(), card.nextDueDate);
+  const when = days === 0 ? "today" : days === 1 ? "tomorrow" : `${formatShortDate(card.nextDueDate)}, in ${days} days`;
+  const due = getOutstandingMinimum(card);
+  return due > 0.009
+    ? { text: `${formatCurrency(due)} due ${when}`, tone: days <= 3 ? "is-soon" : "" }
+    : { text: `Minimum covered. Next due ${when}`, tone: "" };
 }
 
 function renderCards() {
@@ -1062,105 +936,58 @@ function renderCards() {
   }
 
   if (state.cards.length === 0) {
-    els.cardList.innerHTML = `<p class="empty-state">No cards yet. Add an account to start tracking due dates and balances.</p>`;
+    els.cardList.innerHTML = `<p class="empty-state">No cards yet.</p>`;
     return;
   }
 
   els.cardList.innerHTML = getSortedCardsByDue()
     .map((card) => {
-      const utilization = card.creditLimit ? Math.min(100, Math.round((card.balance / card.creditLimit) * 100)) : null;
-      const days = daysBetween(todayAtMidnight(), card.nextDueDate);
-      const aprLabel = formatAprLabel(card.apr);
-      const dueFactClass = card.overdue ? "fact fact--overdue"
-        : days <= 3 ? "fact fact--urgent"
-        : days <= 10 ? "fact fact--soon"
-        : "fact";
-      const dueFact = card.overdue ? "Overdue"
-        : days === 0 ? "Due today"
-        : days === 1 ? "Due tomorrow"
-        : `${days} days left`;
-      const cardClass = card.overdue ? "account-card is-overdue"
-        : days <= 3 ? "account-card is-urgent"
-        : days <= 10 ? "account-card is-soon"
-        : "account-card";
-      const progressLevel = utilization === null ? "good" : utilization > 70 ? "danger" : utilization > 30 ? "warning" : "good";
-      const dailyInterest = card.apr && card.balance > 0
-        ? `<span class="fact">${formatCurrency(card.balance * card.apr / 100 / 365)}/day interest</span>`
-        : "";
-
-      const isHistoryOpen = cardPanelState.cardId === card.id && cardPanelState.view === "history";
-      const isPayoffOpen  = cardPanelState.cardId === card.id && cardPanelState.view === "payoff";
+      const id = escapeHtml(card.id);
+      const due = describeDue(card);
+      const limit = Number(card.creditLimit || 0);
+      const used = limit ? Math.round((card.balance / limit) * 100) : null;
+      const isOpen = (view) => cardPanelState.cardId === card.id && cardPanelState.view === view;
 
       let panelHTML = "";
-      if (isHistoryOpen) {
+      if (isOpen("history")) {
         panelHTML = `<div class="card-panel">${buildHistoryPanelHTML(card)}</div>`;
-      } else if (isPayoffOpen) {
+      } else if (isOpen("payoff")) {
         const monthlyPayment = cardPanelState.payments[card.id] ?? Number(card.minimumPayment);
         panelHTML = `
           <div class="card-panel">
-            <div class="payoff-input-row">
-              <label class="payoff-payment-label">Monthly payment
-                <div class="planner-input-wrap">
-                  <span class="planner-affix" aria-hidden="true">$</span>
-                  <input type="number" min="0.01" step="1" value="${monthlyPayment}" data-payoff-input="${escapeHtml(card.id)}" />
-                </div>
-              </label>
-            </div>
-            <div id="payoff-result-${escapeHtml(card.id)}">${buildPayoffResultHTML(card)}</div>
+            <label class="inline-field">Paying each month
+              <span class="money-input"><span aria-hidden="true">$</span>
+                <input type="number" min="0.01" step="1" value="${monthlyPayment}" data-payoff-input="${id}" /></span>
+            </label>
+            <div id="payoff-result-${id}">${buildPayoffResultHTML(card)}</div>
           </div>`;
       }
 
+      const toggle = (view, label) =>
+        `<button class="text-button" type="button" aria-expanded="${isOpen(view)}" data-action="toggle-${view}" data-id="${id}">${label}</button>`;
+
       return `
-        <article class="${cardClass}">
-          <div class="card__row">
-            <div class="card__title">
-              <strong>${escapeHtml(card.name)}</strong>
-              <span class="card__meta">${escapeHtml(card.issuer)}</span>
-            </div>
-            <div class="card__balance">
-              <strong>${formatCurrency(card.balance)}</strong>
-              <span class="card__meta">Current balance</span>
-            </div>
+        <article class="account">
+          <div class="account__name">
+            <h3>${escapeHtml(card.name)}</h3>
+            <p>${escapeHtml(card.issuer)}, ${formatAprLabel(card.apr)}</p>
           </div>
-
-          <div class="card__facts">
-            <span class="fact">Minimum ${formatCurrency(card.minimumPayment)}</span>
-            <span class="${dueFactClass}">${dueFact}</span>
-            <span class="fact">${aprLabel}</span>
-            ${dailyInterest}
+          <p class="account__due ${due.tone}">${due.text}</p>
+          <p class="account__balance">${formatCurrency(card.balance)}</p>
+          ${used === null
+            ? `<p class="account__used">No credit limit set</p>`
+            : `<div class="account__used">
+                <div class="meter" style="--used:${Math.min(100, used)}%"><span></span></div>
+                <p>${used}% of ${formatCurrency(limit)} used</p>
+              </div>`}
+          <div class="account__actions">
+            <button class="text-button" type="button" data-action="pay" data-id="${id}">Record a payment</button>
+            ${toggle("payoff", "Pay off this card")}
+            ${toggle("history", "History")}
+            ${card.overdue ? `<button class="text-button" type="button" data-action="clear-overdue" data-id="${id}">Mark current</button>` : ""}
+            <button class="text-button" type="button" data-action="edit" data-id="${id}">Edit</button>
+            <button class="text-button" type="button" data-action="delete" data-id="${id}">Delete</button>
           </div>
-
-          ${
-            utilization === null
-              ? ""
-              : (() => {
-                  const toHealthy = card.balance > card.creditLimit * 0.30
-                    ? `<div class="to-healthy">Pay <strong>${formatCurrency(card.balance - card.creditLimit * 0.30)}</strong> to reach 30% utilization</div>`
-                    : `<div class="to-healthy to-healthy--done">Below 30% on this card ✦</div>`;
-                  return `
-                    <div class="card__util">
-                      <div class="card__row">
-                        <span class="card__meta">Utilization</span>
-                        <span class="card__meta">${utilization}% of ${formatCurrency(card.creditLimit)}</span>
-                      </div>
-                      <div class="progress" data-level="${progressLevel}" style="--progress: ${utilization}%">
-                        <span></span>
-                      </div>
-                      ${toHealthy}
-                    </div>
-                  `;
-                })()
-          }
-
-          <div class="card__actions">
-            <button class="card__action" type="button" data-action="pay" data-id="${escapeHtml(card.id)}">Quick pay</button>
-            <button class="card__action${isHistoryOpen ? " is-active" : ""}" type="button" data-action="toggle-history" data-id="${escapeHtml(card.id)}">History</button>
-            <button class="card__action${isPayoffOpen ? " is-active" : ""}" type="button" data-action="toggle-payoff" data-id="${escapeHtml(card.id)}">Payoff</button>
-            ${card.overdue ? `<button class="card__action is-clear" type="button" data-action="clear-overdue" data-id="${escapeHtml(card.id)}">Mark current</button>` : ""}
-            <button class="card__action" type="button" data-action="edit" data-id="${escapeHtml(card.id)}">Edit</button>
-            <button class="card__action is-danger" type="button" data-action="delete" data-id="${escapeHtml(card.id)}">Delete</button>
-          </div>
-
           ${panelHTML}
         </article>
       `;
@@ -1186,51 +1013,79 @@ function formatAprLabel(apr) {
   return `${Number(apr).toFixed(2)}% APR`;
 }
 
+function renderPaymentsChart() {
+  const now = todayAtMidnight();
+  const months = [];
+  for (let i = 5; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    months.push({
+      key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`,
+      label: d.toLocaleString("en-US", { month: "short" }),
+      paid: 0,
+      fees: 0,
+    });
+  }
+
+  for (const [items, field] of [[state.payments, "paid"], [state.fees, "fees"]]) {
+    items.forEach((item) => {
+      const month = months.find((m) => m.key === item.date.substring(0, 7));
+      if (month) month[field] = roundAmount(month[field] + Number(item.amount));
+    });
+  }
+
+  const highest = Math.max(...months.map((m) => Math.max(m.paid, m.fees)));
+  if (highest === 0) {
+    els.paymentsChart.innerHTML = "";
+    return;
+  }
+
+  const bar = (value, kind) => (value > 0
+    ? `<span class="months__bar months__bar--${kind}" style="--h:${Math.max(3, (value / highest) * 100).toFixed(1)}%"></span>`
+    : "");
+  els.paymentsChart.innerHTML = `
+    <p class="months__key"><span class="months__swatch"></span>Payments<span class="months__swatch months__swatch--fees"></span>Fees</p>
+    <ol class="months">${months.map((m) => `
+      <li>
+        <div class="months__bars">${bar(m.paid, "paid")}${bar(m.fees, "fees")}</div>
+        <span>${m.label}</span>
+        <span class="months__value">${m.paid > 0 ? wholeDollars(m.paid) : "$0"}${m.fees > 0 ? `<em>+${wholeDollars(m.fees)} fee</em>` : ""}</span>
+      </li>`).join("")}</ol>`;
+}
+
+function wholeDollars(amount) {
+  return `$${Math.round(amount).toLocaleString("en-US")}`;
+}
+
 function renderActivity() {
-  const allItems = [
-    ...state.payments.map((p) => ({ ...p, _kind: "payment" })),
-    ...state.fees.map((f) => ({ ...f, _kind: "fee" })),
+  const items = [
+    ...state.payments.map((payment) => ({ ...payment, isFee: false })),
+    ...state.fees.map((fee) => ({ ...fee, isFee: true })),
   ].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 20);
 
-  if (allItems.length === 0) {
+  if (items.length === 0) {
     els.activityList.innerHTML = `<p class="empty-state">No payments or fees recorded yet.</p>`;
     return;
   }
 
-  els.activityList.innerHTML = allItems.map((item) => {
+  els.activityList.innerHTML = `<ul class="rows">${items.map((item) => {
     const card = state.cards.find((c) => c.id === item.cardId);
-    const cardName = escapeHtml(card ? card.name : "Deleted card");
-    const dateStr = formatDate(new Date(`${item.date}T00:00:00`));
-
-    if (item._kind === "fee") {
-      const typeLabel = feeTypeLabel(item.type);
-      const adjustedNote = item.balanceAdjusted === false ? " · already in balance" : "";
-      const amountDisplay = item.balanceAdjusted === false
-        ? `<span class="activity-item__amount activity-item__amount--fee activity-item__amount--nonadj">${formatCurrency(item.amount)}</span>`
-        : `<span class="activity-item__amount activity-item__amount--fee">+${formatCurrency(item.amount)}</span>`;
-      return `
-        <article class="activity-item activity-item--fee${item.balanceAdjusted === false ? " activity-item--fee-nonadj" : ""}">
-          <div class="activity-item__top">
-            <strong>${cardName}</strong>
-            ${amountDisplay}
-          </div>
-          <span class="activity-item__meta">${dateStr} · ${typeLabel}${adjustedNote}${item.note ? ` · ${escapeHtml(item.note)}` : ""}</span>
-          <button class="text-button text-button--danger" type="button" data-fee-id="${escapeHtml(item.id)}">Remove</button>
-        </article>
-      `;
-    }
-
+    const recordedOnly = item.isFee && item.balanceAdjusted === false;
+    const details = [
+      formatDate(new Date(`${item.date}T00:00:00`)),
+      item.isFee ? feeTypeLabel(item.type) : "Payment",
+      recordedOnly ? "already in the balance" : "",
+      item.note ? escapeHtml(item.note) : "",
+    ].filter(Boolean).join(", ");
+    const button = item.isFee
+      ? `<button class="text-button" type="button" data-fee-id="${escapeHtml(item.id)}">Remove</button>`
+      : `<button class="text-button" type="button" data-payment-id="${escapeHtml(item.id)}">Undo</button>`;
     return `
-      <article class="activity-item">
-        <div class="activity-item__top">
-          <strong>${cardName}</strong>
-          <span class="activity-item__amount">-${formatCurrency(item.amount)}</span>
-        </div>
-        <span class="activity-item__meta">${dateStr}${item.note ? ` · ${escapeHtml(item.note)}` : ""}</span>
-        <button class="text-button" type="button" data-payment-id="${escapeHtml(item.id)}">Undo</button>
-      </article>
-    `;
-  }).join("");
+      <li>
+        <div><strong>${escapeHtml(card ? card.name : "Deleted card")}</strong><span>${details}</span></div>
+        <span class="amount${item.isFee ? " is-alert" : ""}${recordedOnly ? " is-recorded-only" : ""}">${item.isFee ? "+" : "−"}${formatCurrency(item.amount)}</span>
+        ${button}
+      </li>`;
+  }).join("")}</ul>`;
 }
 
 function computeAllocation(budget, targetUtil, cards = state.cards, payments = state.payments, today = todayAtMidnight()) {
@@ -1350,91 +1205,94 @@ function computeAllocation(budget, targetUtil, cards = state.cards, payments = s
   return alloc;
 }
 
-function renderPlanner() {
-  const budgetEl = document.querySelector("#planner-budget");
-  const targetEl = document.querySelector("#planner-target");
-  const resultEl = document.querySelector("#planner-result");
-  if (!resultEl) return;
+/* ── This month's split, and the three payoff orders ────────────── */
 
-  const budget = parseFloat(budgetEl.value) || 0;
-  const targetUtil = Math.max(1, Math.min(100, parseFloat(targetEl.value) || 30));
-
-  if (state.cards.length === 0) {
-    resultEl.innerHTML = `<p class="empty-state">Add cards to use the payment planner.</p>`;
-    renderPortfolioSimulator(budget, targetUtil);
-    return;
-  }
-
-  if (budget <= 0) {
-    resultEl.innerHTML = `<p class="empty-state">Enter a budget to see a recommended allocation.</p>`;
-    renderPortfolioSimulator(budget, targetUtil);
-    return;
-  }
-
-  const alloc = computeAllocation(budget, targetUtil);
-  const active = alloc.filter((a) => a.allocated > 0.005);
-
-  if (active.length === 0) {
-    resultEl.innerHTML = `<p class="empty-state">All balances are already $0.</p>`;
-    return;
-  }
-
-  const totalAllocated = Math.round(active.reduce((s, a) => s + a.allocated, 0) * 100) / 100;
-  const unallocated = Math.max(0, Math.round((budget - totalAllocated) * 100) / 100);
-  const checkpoints = getPlannerUtilizationMilestones(targetUtil).map((value) => `${value}%`).join(" / ");
-
-  const BADGE = {
-    "overdue":     { label: "Overdue", cls: "planner-badge planner-badge--overdue" },
-    "due soon":    { label: "< 4 weeks", cls: "planner-badge planner-badge--due" },
-    "minimum":     { label: "Minimum", cls: "planner-badge planner-badge--min" },
-    "utilization": { label: "Util milestone", cls: "planner-badge planner-badge--util" },
-    "high apr":    { label: "High APR", cls: "planner-badge planner-badge--avl" },
+// Why a card gets money this month, in the order the planner decided it.
+function describeReasons(entry) {
+  const limit = Number(entry.card.creditLimit || 0);
+  const used = (balance) => `${Math.round((balance / limit) * 100)}%`;
+  const before = Number(entry.card.balance);
+  if (entry.allocated >= before - 0.005) return "Pays this card off.";
+  const phrases = {
+    "overdue": "catches up the overdue minimum",
+    "due soon": `covers the minimum due ${formatShortDate(entry.nextDueDate)}`,
+    "minimum": "covers the minimum",
+    "utilization": limit > 0 ? `lowers credit used from ${used(before)} to ${used(before - entry.allocated)}` : "lowers credit used",
+    "high apr": "pays down the highest rate left",
   };
+  const text = entry.reasons.map((reason) => phrases[reason]).join(", then ");
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
+}
 
-  const summary = `
-    <div class="planner-summary">
-      <strong>Strategy</strong>
-      <span>Catch overdue minimums first, then cover cards due within 4 weeks to avoid late fees, reserve any other unpaid minimums, push balances below ${checkpoints} utilization checkpoints, and send the remainder to the highest APR balance.</span>
-    </div>`;
+function renderMonth(budget, targetUtil) {
+  const paid = computeAllocation(budget, targetUtil).filter((entry) => entry.allocated > 0.005);
+  if (paid.length === 0) {
+    els.plannerResult.innerHTML = `<p class="empty-state">Enter a monthly amount to see where to send it.</p>`;
+    return;
+  }
 
-  const rows = active
-    .sort((a, b) =>
-      a.priority - b.priority
-      || (a.overdue === b.overdue ? 0 : a.overdue ? -1 : 1)
-      || b.allocated - a.allocated
-      || b.apr - a.apr
-    )
-    .map((a) => {
-      const origBalance = Number(a.card.balance);
-      const newBalance = Math.max(0, origBalance - a.allocated);
-      const origUtil = a.card.creditLimit ? Math.round((origBalance / a.card.creditLimit) * 100) : null;
-      const newUtil  = a.card.creditLimit ? Math.round((newBalance / a.card.creditLimit) * 100) : null;
-      const utilStr  = origUtil !== null ? ` · ${origUtil}% → ${newUtil}% util` : "";
-      const badges   = [...new Set(a.reasons)]
-        .map((r) => { const m = BADGE[r] || { label: r, cls: "planner-badge" }; return `<span class="${m.cls}">${m.label}</span>`; })
-        .join("");
-      const rowClass = a.reasons.includes("overdue") ? "planner-row planner-row--overdue" : "planner-row";
+  const total = roundAmount(paid.reduce((sum, entry) => sum + entry.allocated, 0));
+  const left = roundAmount(budget - total);
 
+  const rows = paid
+    .sort((a, b) => a.priority - b.priority || Number(b.overdue) - Number(a.overdue) || b.allocated - a.allocated)
+    .map((entry) => `
+        <li>
+          <div><strong>${escapeHtml(entry.card.name)}</strong><span>${describeReasons(entry)}</span></div>
+          <strong class="amount">${formatCurrency(entry.allocated)}</strong>
+        </li>`)
+    .join("");
+
+  els.plannerResult.innerHTML = `<ol class="rows">${rows}</ol>${
+    left > 0.01 ? `<p class="aside">${formatCurrency(left)} is left over because every balance would be paid.</p>` : ""}`;
+}
+
+const STRATEGIES = [
+  { id: "avalanche", label: "Highest rate first", description: "Cheapest order on paper" },
+  { id: "hybrid", label: "Credit used, then rate", description: "Gets cards under your limit, then the highest rate" },
+  { id: "utilization", label: "Fullest card first", description: "Best for lowering credit used quickly" },
+];
+
+// One plain sentence comparing what the order changes with what the amount changes.
+function describeOrderEffect(results, interestSaved) {
+  const costs = results.filter((result) => result && result.months !== null).map((result) => result.totalInterest);
+  if (costs.length < 2) return "None of these orders clears the balance at this amount.";
+  const spread = roundAmount(Math.max(...costs) - Math.min(...costs));
+  if (spread < 0.01) return "Not here. All three cost the same.";
+  if (interestSaved !== null && interestSaved > spread * 3) {
+    return `A little. The order changes the total by ${formatCurrency(spread)}. Paying this much instead of the minimum changes it by ${formatCurrency(interestSaved)}.`;
+  }
+  return `The order changes the total by ${formatCurrency(spread)}.`;
+}
+
+function renderOrder(budget, targetUtil, { interestSaved }) {
+  if (budget <= 0) {
+    els.portfolioSimulator.innerHTML = `<p class="empty-state">Enter a monthly amount to compare payoff orders.</p>`;
+    return;
+  }
+
+  const plans = STRATEGIES.map((strategy) => ({ ...strategy, result: simulatePortfolioPayoff(budget, strategy.id, targetUtil) }));
+  const costs = plans.filter(({ result }) => result && result.months !== null).map(({ result }) => result.totalInterest);
+  const lowest = Math.min(...costs);
+
+  const rows = plans
+    .map(({ label, description, result }) => {
+      const done = result && result.months !== null;
       return `
-        <div class="${rowClass}">
-          <div class="planner-row__info">
-            <strong>${escapeHtml(a.card.name)}</strong>
-            <span class="planner-row__after">${formatCurrency(origBalance)} → ${formatCurrency(newBalance)}${utilStr}</span>
-          </div>
-          <div class="planner-row__right">
-            <span class="planner-row__amount">${formatCurrency(a.allocated)}</span>
-            <div class="planner-row__badges">${badges}</div>
-          </div>
-        </div>`;
+        <tr${done && result.totalInterest === lowest ? ` class="is-lowest"` : ""}>
+          <th scope="row">${label}<span>${description}</span></th>
+          <td>${done ? formatDuration(result.months) : "Never"}</td>
+          <td>${done ? formatCurrency(result.totalInterest) : "—"}</td>
+        </tr>`;
     })
     .join("");
 
-  const unallocNote = unallocated > 0.01
-    ? `<div class="planner-unalloc">${formatCurrency(unallocated)} left over — all balances would be fully paid off</div>`
-    : "";
-
-  resultEl.innerHTML = `${summary}<div class="planner-rows">${rows}</div>${unallocNote}`;
-  renderPortfolioSimulator(budget, targetUtil);
+  els.portfolioSimulator.innerHTML = `
+    <p class="lead">${describeOrderEffect(plans.map(({ result }) => result), interestSaved)}</p>
+    <table class="orders">
+      <thead><tr><th scope="col">Order</th><th scope="col">Time</th><th scope="col">Interest</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
 }
 
 function renderPaymentOptions() {
@@ -1463,43 +1321,27 @@ function renderPaymentOptions() {
 
 function updatePaymentCardInfo() {
   const card = state.cards.find((c) => c.id === els.paymentCard.value);
+  els.quickFills.hidden = !card;
   if (!card) {
     els.paymentCardInfo.innerHTML = "";
-    els.quickFills.hidden = true;
     return;
   }
 
-  const nextDue = getNextDueDate(card.dueDay);
-  const days = daysBetween(todayAtMidnight(), nextDue);
-  const daysLabel = days === 0 ? "due today" : days === 1 ? "due tomorrow" : `due in ${days} days`;
-  const urgencyClass = days <= 3 ? "card-info__due card-info__due--urgent" : days <= 10 ? "card-info__due card-info__due--soon" : "card-info__due";
-
-  const cardOverdue = isCardOverdue(card);
-  const noteInput = document.querySelector("#payment-note");
-  noteInput.placeholder = cardOverdue ? "Late payment — missed minimum..." : "Autopay, extra payment...";
-
-  const enteredAmount = parseFloat(document.querySelector("#payment-amount").value) || 0;
-  let impactLine = "";
-  if (enteredAmount > 0 && card.creditLimit) {
-    const newBalance = Math.max(0, Number(card.balance) - enteredAmount);
-    const newUtil = Math.round((newBalance / card.creditLimit) * 100);
-    const oldUtil = Math.round((Number(card.balance) / card.creditLimit) * 100);
-    const direction = newUtil < oldUtil ? "↓" : "";
-    impactLine = `<span class="card-info__impact">After payment: ${formatCurrency(newBalance)} · ${newUtil}% utilization ${direction}</span>`;
+  const due = describeDue({ ...card, nextDueDate: getNextDueDate(card.dueDay), overdue: isCardOverdue(card) });
+  const amount = parseFloat(els.paymentAmount.value) || 0;
+  let after = "";
+  if (amount > 0) {
+    const balance = Math.max(0, roundAmount(Number(card.balance) - amount));
+    const used = card.creditLimit ? `, ${Math.round((balance / card.creditLimit) * 100)}% of the limit` : "";
+    after = `<p>Leaves ${formatCurrency(balance)}${used}.</p>`;
   }
+  els.paymentCardInfo.innerHTML = `<p class="${due.tone}">${due.text}.</p>${after}`;
+}
 
-  const overdueWarning = cardOverdue
-    ? `<span class="card-info__overdue">⚠ Overdue since ${formatDate(getLastDueDate(card.dueDay))}</span>`
-    : "";
-
-  els.paymentCardInfo.innerHTML = `
-    ${overdueWarning}
-    <span class="card-info__item">Balance <strong>${formatCurrency(card.balance)}</strong></span>
-    <span class="card-info__item">Minimum <strong>${formatCurrency(card.minimumPayment)}</strong></span>
-    <span class="${urgencyClass}">${daysLabel}</span>
-    ${impactLine}
-  `;
-  els.quickFills.hidden = false;
+function openCardForm() {
+  els.cardDrawer.open = true;
+  document.querySelector("#card-name").focus({ preventScroll: true });
+  els.cardDrawer.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 function populateCardForm(cardId) {
@@ -1516,13 +1358,17 @@ function populateCardForm(cardId) {
   document.querySelector("#card-due-day").value = card.dueDay;
   document.querySelector("#card-limit").value = card.creditLimit ?? "";
   document.querySelector("#card-apr").value = card.apr ?? "";
+  els.cardDrawerTitle.textContent = `Changes to ${card.name}`;
+  els.cardSubmit.textContent = "Save changes";
   els.cancelEdit.hidden = false;
-  document.querySelector("#card-name").focus();
+  openCardForm();
 }
 
 function resetCardForm() {
   els.cardForm.reset();
   document.querySelector("#card-id").value = "";
+  els.cardDrawerTitle.textContent = "A new card";
+  els.cardSubmit.textContent = "Save card";
   els.cancelEdit.hidden = true;
 }
 
@@ -1615,11 +1461,17 @@ function sumPaymentsBetween(card, payments, startExclusive, endInclusive) {
   }, 0));
 }
 
+// A bill due before the card was added to the ledger was never tracked, so it can't be missed.
+function wasAddedAfter(card, dueDate) {
+  return Boolean(card.addedOn) && new Date(card.addedOn + "T00:00:00") > dueDate;
+}
+
 function isCardOverdue(card, payments = state.payments, today = todayAtMidnight()) {
   if (Number(card.balance) <= 0) return false;
   // Use the most recent due date that has already passed (could be last month's)
   const lastDue = getLastDueDate(card.dueDay, today);
   if (lastDue >= today) return false; // due date is today or future — not overdue yet
+  if (wasAddedAfter(card, lastDue)) return false;
   // Manually cleared for this cycle?
   if (card.overdueClearedThrough) {
     const cleared = new Date(card.overdueClearedThrough + "T00:00:00");
@@ -1651,7 +1503,7 @@ function getOutstandingMinimum(card, payments = state.payments, today = todayAtM
   // date covers it. Money paid after it fills any gap left, and only the remainder counts towards the next bill.
   const beforeDue = sumPaymentsBetween(card, payments, previousDue, lastDue);
   const afterDue = sumPaymentsBetween(card, payments, lastDue, today);
-  const gapBeforeDue = Math.max(0, roundAmount(minimum - beforeDue));
+  const gapBeforeDue = wasAddedAfter(card, lastDue) ? 0 : Math.max(0, roundAmount(minimum - beforeDue));
   const leftover = Math.max(0, roundAmount(afterDue - gapBeforeDue));
   return Math.max(0, roundAmount(minimum - leftover));
 }
@@ -1689,6 +1541,10 @@ function formatCurrency(amount) {
     currency: "USD",
     maximumFractionDigits: 2,
   }).format(Number(amount || 0));
+}
+
+function formatShortDate(date) {
+  return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(date);
 }
 
 function formatDate(date) {
@@ -1766,13 +1622,20 @@ if (IS_BROWSER) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     allocateSimulationBudget,
+    budgetForMonths,
+    buildStairsSVG,
     calcPayoff,
+    chartMonths,
+    combinedMinimums,
+    comparePlanToMinimum,
     computeAllocation,
     createDueDate,
     daysBetween,
+    describeOrderEffect,
+    describeReasons,
     escapeHtml,
     formatCurrency,
-    formatMonthsToLabel,
+    formatDuration,
     feeTypeLabel,
     formatAprLabel,
     formatPayoffMonth,
