@@ -14,7 +14,7 @@ On the demo cards ($3,750 across three cards):
 | $350 | 1 year | $441.84 |
 | $600 | 7 months | $258.29 |
 
-At $600 a month, the order you pay the cards in changes the total by $4.71. Paying $600 instead of the minimum changes it by $1,180.89. The app shows both numbers side by side, because most payoff advice is about the order.
+At $600 a month, the order you pay the cards in changes the total by $4.71. Paying $600 instead of the minimum changes it by $1,180.89. The app shows both numbers side by side.
 
 It runs on your own computer: one Python file using only the standard library, a SQLite database and a plain JavaScript page. There is nothing to install and no build step.
 
