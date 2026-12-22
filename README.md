@@ -18,7 +18,7 @@ It is a single Python file using only the standard library, a SQLite database an
 
 - **Dashboard:** total balance, minimums due this cycle, combined utilization and monthly interest cost, with a callout showing how much to pay to reach the next utilization milestone (90 / 70 / 50 / 30%).
 - **Charts:** utilization per card against a 30% marker, and payments vs. fees for the last six months. Both are drawn as hand-built SVG with no chart library.
-- **Overdue detection:** a bill is overdue once its due date has passed without payments that add up to its minimum. Payments count whether they were made before or after the due date, as long as they fall after the previous due date. The "Mark current" button overrides this until the next due date.
+- **Overdue detection:** a bill is overdue once its due date has passed without payments that add up to its minimum. Each payment is used once, in due-date order: money paid before a due date covers that bill, money paid after it fills any gap there, and only the rest counts towards the next bill. The "Mark current" button overrides the overdue flag until the next due date.
 - **Payment planner:** splits a monthly budget across cards in priority order:
   1. overdue minimums
   2. minimums due within 4 weeks
