@@ -4,8 +4,13 @@ import argparse
 import datetime
 import json
 import os
+import re
 import sqlite3
+import sys
+import traceback
 import uuid
+from contextlib import contextmanager
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -20,6 +25,221 @@ PORT = int(os.environ.get("LEDGER_PORT", "8000"))
 # Only the front-end files are served; the database and anything else in the folder are not.
 STATIC_FILES = {"/", "/index.html", "/app.js", "/styles.css"}
 
+# Input limits. The browser form enforces the same text lengths.
+MAX_BODY_BYTES = 64 * 1024
+MAX_NAME_LENGTH = 80
+MAX_NOTE_LENGTH = 60
+MAX_ID_LENGTH = 64
+MAX_AMOUNT = Decimal("100000000")
+FEE_TYPES = ("late_fee", "annual_fee", "interest", "other")
+CENT = Decimal("0.01")
+ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
+DATE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
+DUE_DAY_PATTERN = re.compile(r"\d{1,2}")
+_MISSING = object()
+
+SCHEMA_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS cards (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        issuer TEXT NOT NULL,
+        balance REAL NOT NULL,
+        minimum_payment REAL NOT NULL,
+        due_day INTEGER NOT NULL CHECK(due_day BETWEEN 1 AND 31),
+        credit_limit REAL,
+        apr REAL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS payments (
+        id TEXT PRIMARY KEY,
+        card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        amount REAL NOT NULL CHECK(amount > 0),
+        payment_date TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS fees (
+        id TEXT PRIMARY KEY,
+        card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        amount REAL NOT NULL CHECK(amount > 0),
+        fee_date TEXT NOT NULL,
+        fee_type TEXT NOT NULL DEFAULT 'late_fee',
+        note TEXT NOT NULL DEFAULT '',
+        balance_adjusted INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
+)
+
+
+class ApiError(ValueError):
+    """A problem the client caused. The message is safe to show in the page."""
+
+    def __init__(self, message: str, status: HTTPStatus = HTTPStatus.BAD_REQUEST):
+        super().__init__(message)
+        self.status = status
+
+
+def not_found(message: str) -> ApiError:
+    return ApiError(message, HTTPStatus.NOT_FOUND)
+
+
+# ── Input validation ────────────────────────────────────────────────────────────
+
+def _is_blank(value) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def to_decimal(value, label: str) -> Decimal:
+    """Read a JSON number or numeric text as an exact, finite Decimal."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ApiError(f"{label} must be a number.")
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ApiError(f"{label} must be a number.")
+        text = repr(value)
+    else:
+        text = str(value).strip()
+    try:
+        number = Decimal(text)
+    except InvalidOperation:
+        raise ApiError(f"{label} must be a number.") from None
+    if not number.is_finite():
+        raise ApiError(f"{label} must be a number.")
+    return number
+
+
+def parse_decimal_field(value, label: str, *, low: Decimal, high: Decimal, rule: str,
+                        strict_low: bool = False) -> Decimal:
+    """Validate a money or rate field. Values with more than two decimals are rejected, not rounded."""
+    if _is_blank(value):
+        raise ApiError(f"{label} is required.")
+    number = to_decimal(value, label)
+    if number < low or (strict_low and number == low) or number > high:
+        raise ApiError(f"{label} must be {rule}.")
+    if number != number.quantize(CENT):
+        raise ApiError(f"{label} can have at most two decimal places.")
+    return number
+
+
+def parse_optional_decimal_field(value, label: str, **limits) -> Decimal | None:
+    if _is_blank(value):
+        return None
+    return parse_decimal_field(value, label, **limits)
+
+
+def amount_field(value, label: str = "Amount") -> Decimal:
+    return parse_decimal_field(
+        value, label, low=Decimal("0"), high=MAX_AMOUNT, strict_low=True,
+        rule=f"greater than zero and no more than ${MAX_AMOUNT:,.0f}",
+    )
+
+
+def balance_field(value, label: str) -> Decimal:
+    return parse_decimal_field(
+        value, label, low=Decimal("0"), high=MAX_AMOUNT,
+        rule=f"zero or greater and no more than ${MAX_AMOUNT:,.0f}",
+    )
+
+
+def parse_due_day(value) -> int:
+    message = "Due day must be a whole number from 1 to 31."
+    if _is_blank(value):
+        raise ApiError("Due day is required.")
+    if isinstance(value, bool):
+        raise ApiError(message)
+    if isinstance(value, float):
+        if not value.is_integer():
+            raise ApiError(message)
+        value = int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not DUE_DAY_PATTERN.fullmatch(text):
+            raise ApiError(message)
+        value = int(text)
+    if not isinstance(value, int) or not 1 <= value <= 31:
+        raise ApiError(message)
+    return value
+
+
+def parse_text(value, label: str, *, max_length: int, required: bool = True) -> str:
+    if value is None:
+        if required:
+            raise ApiError(f"{label} is required.")
+        return ""
+    if not isinstance(value, str):
+        raise ApiError(f"{label} must be text.")
+    text = value.strip()
+    if required and not text:
+        raise ApiError(f"{label} is required.")
+    if len(text) > max_length:
+        raise ApiError(f"{label} must be at most {max_length} characters.")
+    return text
+
+
+def parse_date(value, label: str) -> str:
+    if _is_blank(value):
+        raise ApiError(f"{label} is required.")
+    message = f"{label} must be a real date in YYYY-MM-DD format."
+    if not isinstance(value, str):
+        raise ApiError(message)
+    text = value.strip()
+    if not DATE_PATTERN.fullmatch(text):
+        raise ApiError(message)
+    try:
+        datetime.date.fromisoformat(text)
+    except ValueError:
+        raise ApiError(message) from None
+    return text
+
+
+def parse_identifier(value) -> str | None:
+    """A card id supplied by the client. Missing or empty means 'create a new card'."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise ApiError("Card id must be text.")
+    if not ID_PATTERN.fullmatch(value):
+        raise ApiError(f"Card id must be 1 to {MAX_ID_LENGTH} letters, digits, '-' or '_'.")
+    return value
+
+
+def parse_card_reference(value, purpose: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ApiError(f"Choose a card for this {purpose}.")
+    return value.strip()
+
+
+def parse_fee_type(value) -> str:
+    if value not in FEE_TYPES:
+        raise ApiError(f"Fee type must be one of: {', '.join(FEE_TYPES)}.")
+    return value
+
+
+def parse_flag(value, label: str) -> bool:
+    if value is _MISSING:
+        return True
+    if isinstance(value, bool):
+        return value
+    raise ApiError(f"{label} must be true or false.")
+
+
+def money(value) -> Decimal:
+    """Stored REAL values come back as their shortest decimal form, so arithmetic stays exact."""
+    return Decimal(repr(float(value)))
+
+
+def store(value: Decimal) -> float:
+    return float(value.quantize(CENT, rounding=ROUND_HALF_UP))
+
+
+# ── Database ────────────────────────────────────────────────────────────────────
 
 def make_demo_payload() -> tuple[list[dict], list[dict], list[dict]]:
     """Obviously fake sample data. Payment dates are relative to today so the charts have data."""
@@ -84,6 +304,33 @@ def make_demo_payload() -> tuple[list[dict], list[dict], list[dict]]:
     return cards, payments, fees
 
 
+@contextmanager
+def get_connection(write: bool = True):
+    """One connection per operation. Writes take the lock up front, so two requests cannot both
+    read the same balance. The transaction commits on success and rolls back on any error."""
+    connection = sqlite3.connect(DB_PATH, timeout=10, isolation_level=None)
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        try:
+            yield connection
+        except BaseException:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        if connection.in_transaction:
+            connection.execute("COMMIT")
+    finally:
+        connection.close()
+
+
+def init_db() -> None:
+    with get_connection() as connection:
+        for statement in SCHEMA_STATEMENTS:
+            connection.execute(statement)
+
+
 def migrate_db() -> None:
     """Apply incremental schema changes that are safe to run repeatedly."""
     with get_connection() as connection:
@@ -99,55 +346,8 @@ def migrate_db() -> None:
             )
 
 
-def get_connection() -> sqlite3.Connection:
-    connection = sqlite3.connect(DB_PATH)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
-    return connection
-
-
-def init_db() -> None:
-    with get_connection() as connection:
-        connection.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS cards (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                issuer TEXT NOT NULL,
-                balance REAL NOT NULL,
-                minimum_payment REAL NOT NULL,
-                due_day INTEGER NOT NULL CHECK(due_day BETWEEN 1 AND 31),
-                credit_limit REAL,
-                apr REAL,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            );
-
-            CREATE TABLE IF NOT EXISTS payments (
-                id TEXT PRIMARY KEY,
-                card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
-                amount REAL NOT NULL CHECK(amount > 0),
-                payment_date TEXT NOT NULL,
-                note TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            );
-
-            CREATE TABLE IF NOT EXISTS fees (
-                id TEXT PRIMARY KEY,
-                card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
-                amount REAL NOT NULL CHECK(amount > 0),
-                fee_date TEXT NOT NULL,
-                fee_type TEXT NOT NULL DEFAULT 'late_fee',
-                note TEXT NOT NULL DEFAULT '',
-                balance_adjusted INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            );
-            """
-        )
-
-
 def read_state() -> dict:
-    with get_connection() as connection:
+    with get_connection(write=False) as connection:
         cards = [
             {
                 "id": row["id"],
@@ -211,24 +411,22 @@ def read_state() -> dict:
 
 
 def upsert_card(payload: dict) -> None:
-    card_id = payload.get("id") or str(uuid.uuid4())
-    name = str(payload.get("name", "")).strip()
-    issuer = str(payload.get("issuer", "")).strip()
-    balance = round(float(payload.get("balance", 0)), 2)
-    minimum_payment = round(float(payload.get("minimumPayment", 0)), 2)
-    due_day = int(payload.get("dueDay", 1))
-    credit_limit = payload.get("creditLimit")
-    apr = payload.get("apr")
-
-    if not name or not issuer:
-        raise ValueError("Card name and issuer are required.")
-    if due_day < 1 or due_day > 31:
-        raise ValueError("Due day must be between 1 and 31.")
-    if balance < 0 or minimum_payment < 0:
-        raise ValueError("Balance and minimum payment must be zero or greater.")
-
-    credit_limit = None if credit_limit in ("", None) else round(float(credit_limit), 2)
-    apr = None if apr in ("", None) else round(float(apr), 2)
+    card_id = parse_identifier(payload.get("id")) or str(uuid.uuid4())
+    name = parse_text(payload.get("name"), "Card name", max_length=MAX_NAME_LENGTH)
+    issuer = parse_text(payload.get("issuer"), "Issuer", max_length=MAX_NAME_LENGTH)
+    balance = balance_field(payload.get("balance"), "Balance")
+    minimum_payment = parse_decimal_field(
+        payload.get("minimumPayment"), "Minimum payment", low=Decimal("0"), high=MAX_AMOUNT,
+        rule=f"zero or greater and no more than ${MAX_AMOUNT:,.0f}",
+    )
+    due_day = parse_due_day(payload.get("dueDay"))
+    credit_limit = parse_optional_decimal_field(
+        payload.get("creditLimit"), "Credit limit", low=Decimal("0"), high=MAX_AMOUNT, strict_low=True,
+        rule=f"greater than zero and no more than ${MAX_AMOUNT:,.0f}",
+    )
+    apr = parse_optional_decimal_field(
+        payload.get("apr"), "APR", low=Decimal("0"), high=Decimal("100"), rule="between 0 and 100",
+    )
 
     with get_connection() as connection:
         connection.execute(
@@ -245,7 +443,16 @@ def upsert_card(payload: dict) -> None:
                 apr = excluded.apr,
                 updated_at = CURRENT_TIMESTAMP
             """,
-            (card_id, name, issuer, balance, minimum_payment, due_day, credit_limit, apr),
+            (
+                card_id,
+                name,
+                issuer,
+                store(balance),
+                store(minimum_payment),
+                due_day,
+                None if credit_limit is None else store(credit_limit),
+                None if apr is None else store(apr),
+            ),
         )
 
 
@@ -257,42 +464,42 @@ def clear_overdue(card_id: str) -> None:
             (today, card_id),
         )
         if cursor.rowcount == 0:
-            raise ValueError("Card not found.")
+            raise not_found("Card not found.")
 
 
 def delete_card(card_id: str) -> None:
     with get_connection() as connection:
         cursor = connection.execute("DELETE FROM cards WHERE id = ?", (card_id,))
         if cursor.rowcount == 0:
-            raise ValueError("Card not found.")
+            raise not_found("Card not found.")
 
 
 def add_payment(payload: dict) -> None:
     payment_id = str(uuid.uuid4())
-    card_id = str(payload.get("cardId", "")).strip()
-    amount = round(float(payload.get("amount", 0)), 2)
-    payment_date = str(payload.get("date", "")).strip()
-    note = str(payload.get("note", "")).strip()
-
-    if not card_id:
-        raise ValueError("Choose a card for the payment.")
-    if amount <= 0:
-        raise ValueError("Payment amount must be greater than zero.")
-    if not payment_date:
-        raise ValueError("Payment date is required.")
+    card_id = parse_card_reference(payload.get("cardId"), "payment")
+    amount = amount_field(payload.get("amount"))
+    payment_date = parse_date(payload.get("date"), "Payment date")
+    note = parse_text(payload.get("note"), "Note", max_length=MAX_NOTE_LENGTH, required=False)
 
     with get_connection() as connection:
         row = connection.execute("SELECT balance FROM cards WHERE id = ?", (card_id,)).fetchone()
         if row is None:
-            raise ValueError("Card not found for this payment.")
+            raise not_found("Card not found.")
 
-        next_balance = max(0.0, round(float(row["balance"]) - amount, 2))
+        balance = money(row["balance"])
+        # Paying more than is owed would be recorded in full while the balance stops at zero,
+        # so undoing the payment later would push the balance above where it started.
+        if amount > balance:
+            raise ApiError(
+                f"Payment of ${amount:,.2f} is more than the current balance of ${balance:,.2f}."
+            )
+
         connection.execute(
             """
             INSERT INTO payments (id, card_id, amount, payment_date, note)
             VALUES (?, ?, ?, ?, ?)
             """,
-            (payment_id, card_id, amount, payment_date, note),
+            (payment_id, card_id, store(amount), payment_date, note),
         )
         connection.execute(
             """
@@ -300,7 +507,7 @@ def add_payment(payload: dict) -> None:
             SET balance = ?, updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
-            (next_balance, card_id),
+            (store(balance - amount), card_id),
         )
 
 
@@ -311,7 +518,7 @@ def delete_payment(payment_id: str) -> None:
             (payment_id,),
         ).fetchone()
         if payment is None:
-            raise ValueError("Payment not found.")
+            raise not_found("Payment not found.")
 
         card = connection.execute(
             "SELECT balance FROM cards WHERE id = ?",
@@ -319,14 +526,14 @@ def delete_payment(payment_id: str) -> None:
         ).fetchone()
 
         if card is not None:
-            restored_balance = round(float(card["balance"]) + float(payment["amount"]), 2)
+            restored = money(card["balance"]) + money(payment["amount"])
             connection.execute(
                 """
                 UPDATE cards
                 SET balance = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                 """,
-                (restored_balance, payment["card_id"]),
+                (store(restored), payment["card_id"]),
             )
 
         connection.execute("DELETE FROM payments WHERE id = ?", (payment_id,))
@@ -385,34 +592,26 @@ def load_demo_data() -> None:
 
 def add_fee(payload: dict) -> None:
     fee_id = str(uuid.uuid4())
-    card_id = str(payload.get("cardId", "")).strip()
-    amount = round(float(payload.get("amount", 0)), 2)
-    fee_date = str(payload.get("date", "")).strip()
-    fee_type = str(payload.get("type", "late_fee")).strip()
-    note = str(payload.get("note", "")).strip()
-    adjust_balance = bool(payload.get("adjustBalance", True))
-
-    if not card_id:
-        raise ValueError("Choose a card for the fee.")
-    if amount <= 0:
-        raise ValueError("Fee amount must be greater than zero.")
-    if not fee_date:
-        raise ValueError("Fee date is required.")
+    card_id = parse_card_reference(payload.get("cardId"), "fee")
+    amount = amount_field(payload.get("amount"))
+    fee_date = parse_date(payload.get("date"), "Fee date")
+    fee_type = parse_fee_type(payload.get("type"))
+    note = parse_text(payload.get("note"), "Note", max_length=MAX_NOTE_LENGTH, required=False)
+    adjust_balance = parse_flag(payload.get("adjustBalance", _MISSING), "adjustBalance")
 
     with get_connection() as connection:
         row = connection.execute("SELECT balance FROM cards WHERE id = ?", (card_id,)).fetchone()
         if row is None:
-            raise ValueError("Card not found.")
+            raise not_found("Card not found.")
 
         connection.execute(
             "INSERT INTO fees (id, card_id, amount, fee_date, fee_type, note, balance_adjusted) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (fee_id, card_id, amount, fee_date, fee_type, note, int(adjust_balance)),
+            (fee_id, card_id, store(amount), fee_date, fee_type, note, int(adjust_balance)),
         )
         if adjust_balance:
-            new_balance = round(float(row["balance"]) + amount, 2)
             connection.execute(
                 "UPDATE cards SET balance = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (new_balance, card_id),
+                (store(money(row["balance"]) + amount), card_id),
             )
 
 
@@ -422,20 +621,27 @@ def delete_fee(fee_id: str) -> None:
             "SELECT id, card_id, amount, balance_adjusted FROM fees WHERE id = ?", (fee_id,)
         ).fetchone()
         if fee is None:
-            raise ValueError("Fee not found.")
+            raise not_found("Fee not found.")
 
         if fee["balance_adjusted"]:
             card = connection.execute(
                 "SELECT balance FROM cards WHERE id = ?", (fee["card_id"],)
             ).fetchone()
             if card is not None:
-                restored = round(float(card["balance"]) - float(fee["amount"]), 2)
+                restored = max(Decimal("0"), money(card["balance"]) - money(fee["amount"]))
                 connection.execute(
                     "UPDATE cards SET balance = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                    (max(0.0, restored), fee["card_id"]),
+                    (store(restored), fee["card_id"]),
                 )
 
         connection.execute("DELETE FROM fees WHERE id = ?", (fee_id,))
+
+
+# ── HTTP ────────────────────────────────────────────────────────────────────────
+
+def _reject_json_constant(name: str):
+    # Python accepts NaN and Infinity by default, which are not valid JSON and would become NULL in SQLite.
+    raise ValueError(f"Invalid constant {name}")
 
 
 class FinanceHandler(SimpleHTTPRequestHandler):
@@ -445,7 +651,10 @@ class FinanceHandler(SimpleHTTPRequestHandler):
     def do_GET(self) -> None:
         path = urlparse(self.path).path
         if path == "/api/state":
-            self.send_json(read_state())
+            self.run_api(lambda: self.send_json(read_state()))
+            return
+        if path.startswith("/api/"):
+            self.send_json({"error": "Route not found."}, status=HTTPStatus.NOT_FOUND)
             return
         if path not in STATIC_FILES:
             self.send_error(HTTPStatus.NOT_FOUND)
@@ -460,62 +669,81 @@ class FinanceHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
-        try:
-            if path == "/api/cards":
-                upsert_card(self.read_json_body())
-                self.send_json(read_state())
-                return
-            if path == "/api/payments":
-                add_payment(self.read_json_body())
-                self.send_json(read_state())
-                return
-            if path == "/api/fees":
-                add_fee(self.read_json_body())
-                self.send_json(read_state())
-                return
-            if path == "/api/demo":
-                load_demo_data()
-                self.send_json(read_state())
-                return
-            if path.startswith("/api/cards/") and path.endswith("/clear-overdue"):
-                card_id = unquote(path.removeprefix("/api/cards/").removesuffix("/clear-overdue"))
-                clear_overdue(card_id)
-                self.send_json(read_state())
-                return
-        except json.JSONDecodeError:  # subclass of ValueError, so it must be caught first
-            self.send_json({"error": "Invalid JSON payload."}, status=HTTPStatus.BAD_REQUEST)
-            return
-        except ValueError as error:
-            self.send_json({"error": str(error)}, status=HTTPStatus.BAD_REQUEST)
-            return
-
-        self.send_json({"error": "Route not found."}, status=HTTPStatus.NOT_FOUND)
+        self.run_api(lambda: self.route_post(path))
 
     def do_DELETE(self) -> None:
         path = urlparse(self.path).path
-        try:
-            if path.startswith("/api/cards/"):
-                delete_card(unquote(path.removeprefix("/api/cards/")))
-                self.send_json(read_state())
-                return
-            if path.startswith("/api/payments/"):
-                delete_payment(unquote(path.removeprefix("/api/payments/")))
-                self.send_json(read_state())
-                return
-            if path.startswith("/api/fees/"):
-                delete_fee(unquote(path.removeprefix("/api/fees/")))
-                self.send_json(read_state())
-                return
-        except ValueError as error:
-            self.send_json({"error": str(error)}, status=HTTPStatus.BAD_REQUEST)
-            return
+        self.run_api(lambda: self.route_delete(path))
 
-        self.send_json({"error": "Route not found."}, status=HTTPStatus.NOT_FOUND)
+    def route_post(self, path: str) -> None:
+        if path == "/api/cards":
+            upsert_card(self.read_json_body())
+        elif path == "/api/payments":
+            add_payment(self.read_json_body())
+        elif path == "/api/fees":
+            add_fee(self.read_json_body())
+        elif path == "/api/demo":
+            load_demo_data()
+        elif path.startswith("/api/cards/") and path.endswith("/clear-overdue"):
+            card_id = unquote(path.removeprefix("/api/cards/").removesuffix("/clear-overdue"))
+            clear_overdue(card_id)
+        else:
+            raise not_found("Route not found.")
+        self.send_json(read_state())
+
+    def route_delete(self, path: str) -> None:
+        if path.startswith("/api/cards/"):
+            delete_card(unquote(path.removeprefix("/api/cards/")))
+        elif path.startswith("/api/payments/"):
+            delete_payment(unquote(path.removeprefix("/api/payments/")))
+        elif path.startswith("/api/fees/"):
+            delete_fee(unquote(path.removeprefix("/api/fees/")))
+        else:
+            raise not_found("Route not found.")
+        self.send_json(read_state())
+
+    def run_api(self, action) -> None:
+        """Turn every failure into JSON. Client mistakes get their message; anything else is logged
+        and reported as a generic 500, so the browser never sees a dropped connection."""
+        try:
+            action()
+        except ApiError as error:
+            self.send_json({"error": str(error)}, status=error.status)
+        except Exception:  # noqa: BLE001 - last line of defence for the API
+            traceback.print_exc()
+            self.send_json(
+                {"error": "Something went wrong on the server. Check the terminal for details."},
+                status=HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
 
     def read_json_body(self) -> dict:
-        length = int(self.headers.get("Content-Length", "0"))
-        raw_body = self.rfile.read(length) if length else b"{}"
-        return json.loads(raw_body.decode("utf-8"))
+        header = self.headers.get("Content-Length")
+        try:
+            length = 0 if header is None or not header.strip() else int(header)
+        except ValueError:
+            raise ApiError("Content-Length must be a whole number.") from None
+        if length < 0:
+            raise ApiError("Content-Length must be a whole number.")
+        if length > MAX_BODY_BYTES:
+            # Read and discard the body first, so the client sees the 413 instead of a reset connection.
+            remaining = length
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 65536))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+            raise ApiError("Request body is too large.", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+
+        raw_body = self.rfile.read(length) if length else b""
+        if not raw_body.strip():
+            return {}
+        try:
+            payload = json.loads(raw_body.decode("utf-8"), parse_constant=_reject_json_constant)
+        except (UnicodeDecodeError, ValueError):
+            raise ApiError("Invalid JSON payload.") from None
+        if not isinstance(payload, dict):
+            raise ApiError("Request body must be a JSON object.")
+        return payload
 
     def send_json(self, payload: dict, status: HTTPStatus = HTTPStatus.OK) -> None:
         data = json.dumps(payload).encode("utf-8")
@@ -542,13 +770,20 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     global DB_PATH
     args = parse_args()
+    if not 0 <= args.port <= 65535:
+        sys.exit("--port must be between 0 and 65535.")
     if args.db:
         DB_PATH = Path(args.db).expanduser().resolve()
 
-    init_db()
-    migrate_db()
+    try:
+        init_db()
+        migrate_db()
+        if args.demo:
+            load_demo_data()
+    except sqlite3.Error as error:
+        sys.exit(f"Could not open the database at {DB_PATH}: {error}")
+
     if args.demo:
-        load_demo_data()
         print("Loaded demo data (existing cards, payments and fees were replaced).")
 
     server = ThreadingHTTPServer((args.host, args.port), FinanceHandler)
