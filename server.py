@@ -91,8 +91,7 @@ def not_found(message: str) -> ApiError:
     return ApiError(message, HTTPStatus.NOT_FOUND)
 
 
-# ── Input validation ────────────────────────────────────────────────────────────
-
+# Input validation
 def _is_blank(value) -> bool:
     return value is None or (isinstance(value, str) and not value.strip())
 
@@ -240,8 +239,7 @@ def store(value: Decimal) -> float:
     return float(value.quantize(CENT, rounding=ROUND_HALF_UP))
 
 
-# ── Database ────────────────────────────────────────────────────────────────────
-
+# Database
 def make_demo_payload() -> tuple[list[dict], list[dict], list[dict]]:
     """Obviously fake sample data. Payment dates are relative to today so the charts have data."""
     today = datetime.date.today()
@@ -639,8 +637,7 @@ def delete_fee(fee_id: str) -> None:
         connection.execute("DELETE FROM fees WHERE id = ?", (fee_id,))
 
 
-# ── HTTP ────────────────────────────────────────────────────────────────────────
-
+# HTTP
 class LedgerHTTPServer(ThreadingHTTPServer):
     def server_bind(self) -> None:
         # HTTPServer.server_bind() asks the resolver for this machine's name, which can take about

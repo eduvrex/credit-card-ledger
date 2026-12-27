@@ -364,7 +364,7 @@ function render() {
   renderPaymentOptions();
 }
 
-/* ── The plan: when the balances reach zero ─────────────────────── */
+/* The plan: when the balances reach zero */
 
 const BUDGET_KEY = "cc-ledger-monthly-budget";
 const GOAL_MONTHS = [3, 6, 9, 12, 18, 24, 36];
@@ -608,7 +608,7 @@ function monthlyInterest(cards) {
   return cards.reduce((sum, card) => sum + Number(card.balance || 0) * Number(card.apr || 0) / 1200, 0);
 }
 
-/* ── The figures under the plan ─────────────────────────────────── */
+/* The figures under the plan */
 
 function renderOverview() {
   if (state.cards.length === 0) {
@@ -1205,7 +1205,7 @@ function computeAllocation(budget, targetUtil, cards = state.cards, payments = s
   return alloc;
 }
 
-/* ── This month's split, and the three payoff orders ────────────── */
+/* This month's split, and the three payoff orders */
 
 // Why a card gets money this month, in the order the planner decided it.
 function describeReasons(entry) {
