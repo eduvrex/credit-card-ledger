@@ -2,9 +2,9 @@
 
 **When will I be debt-free, and what does it cost me to wait?** Enter your cards and a monthly payment, and the ledger answers both.
 
-The idea came from a friend, who was talking about building credit and thought a lot of people in the US were in debt.
+The idea came from a friend, who was talking about building credit and thought a lot of people in the US were in debt. Claude, an AI assistant, wrote the code, the tests and most of this page.
 
-![The ledger answering "In 7 months" for $600 a month on the demo cards, next to the three years that paying only the minimum would take](docs/screenshot.png)
+![The ledger answering "In 7 months" for $600 a month on the demo cards, next to the three years that paying a fixed $140 a month would take](docs/screenshot.png)
 
 *The screenshot shows the built-in demo data. All names and amounts are made up.*
 
@@ -12,11 +12,11 @@ On the demo cards ($3,750 across three cards):
 
 | Paying each month | Debt-free in | Interest |
 | --- | --- | --- |
-| The $140 minimum | 3 years 2 months | $1,439.18 |
-| $350 | 1 year | $441.84 |
+| $140, today's combined minimums | 3 years 2 months | $1,439.22 |
+| $350 | 1 year | $441.85 |
 | $600 | 7 months | $258.29 |
 
-At $600 a month, the order you pay the cards in changes the total by $4.71. Paying $600 instead of the minimum changes it by $1,180.89. The app shows both numbers side by side.
+At $600 a month, the order you pay the cards in changes the total by $4.72. Paying $600 instead of a fixed $140 a month changes it by $1,180.93. The app shows both numbers side by side.
 
 It runs on your own computer: one Python file using only the standard library, a SQLite database and a plain JavaScript page. There is nothing to install and no build step.
 
@@ -26,7 +26,7 @@ Balances and payment history are sensitive, so the app runs on `127.0.0.1`, keep
 
 ## Features
 
-- **Debt-free date:** how long until every balance is zero, the interest it costs, and how that compares with paying only the minimum. The chart draws both as stairs down to zero.
+- **Debt-free date:** how long until every balance is zero, the interest it costs, and how that compares with paying today's minimums as a fixed amount every month. The chart draws both as stairs down to zero.
 - **Start from a date:** pick when you want to be done and it finds the smallest whole-dollar payment that gets you there.
 - **What to pay this month:** splits the payment across your cards and says why each one gets its share, in this order:
   1. overdue minimums
@@ -34,6 +34,7 @@ Balances and payment history are sensitive, so the app runs on `127.0.0.1`, keep
   3. remaining minimums
   4. bringing each card under a share of its limit that you choose, with stops at 90 / 70 / 50% on the way
   5. the highest rate
+- **Cents:** interest is one twelfth of the yearly rate, charged monthly and rounded to the cent on each card. When the balances reach zero, total paid minus the starting balance equals the interest shown.
 - **Does the order matter?** Runs the same payment month by month (for up to 50 years) in three orders: highest rate first, credit used then rate, and fullest card first.
 - **Overdue bills:** a bill is overdue once its due date has passed without payments that add up to its minimum. Each payment is used once, in due-date order: money paid before a due date covers that bill, money paid after it fills any gap there, and only the rest counts towards the next bill. Bills due before you added the card don't count. "Mark current" overrides the flag until the next due date.
 - **One card at a time:** each card has its own payoff calculator and history.
@@ -184,6 +185,7 @@ One rule for color: teal marks the answer (the months when nothing is owed), and
 
 - Single user with no authentication. Don't expose it beyond localhost.
 - Balances are maintained by hand. There is no bank or statement import, and interest isn't accrued automatically on the stored balance.
-- The "minimum only" line holds today's combined minimum fixed. Real minimums usually shrink as the balance falls, so paying only the minimum tends to take longer than shown.
+- The comparison line marked "Fixed $140.00 a month" (on the demo cards) holds today's combined minimum fixed. Real minimums usually shrink as the balance falls, so paying only the minimum tends to take longer than shown.
+- Interest is modelled monthly. Many card issuers charge it daily, so a real statement will differ.
 - Amounts are formatted as USD (`en-US`).
 - The tests cover the server and the planner, payoff and due-date logic. The page itself is checked by hand in a browser, not by an automated test.

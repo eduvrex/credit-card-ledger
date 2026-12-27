@@ -43,8 +43,8 @@ describe("comparePlanToMinimum", () => {
     const { plan, minimum, minimumPayment, interestSaved, monthsSaved } = app.comparePlanToMinimum(600, 30, DEMO, [], TODAY);
     assert.equal(minimumPayment, 140);
     assert.deepEqual([plan.months, plan.totalInterest], [7, 258.29]);
-    assert.deepEqual([minimum.months, minimum.totalInterest], [38, 1439.18]);
-    assert.equal(interestSaved, 1180.89);
+    assert.deepEqual([minimum.months, minimum.totalInterest], [38, 1439.22]);
+    assert.equal(interestSaved, 1180.93);
     assert.equal(monthsSaved, 31);
   });
 
@@ -139,8 +139,8 @@ describe("describeOrderEffect", () => {
 
   test("says so when the order hardly matters next to the amount", () => {
     assert.equal(
-      app.describeOrderEffect([cost(258.29), cost(260.03), cost(263)], 1180.89),
-      "A little. The order changes the total by $4.71. Paying this much instead of the minimum changes it by $1,180.89."
+      app.describeOrderEffect([cost(258.29), cost(260.03), cost(263.01)], 1180.93),
+      "A little. The order changes the total by $4.72. Paying this much instead of a fixed minimum payment changes it by $1,180.93."
     );
   });
 

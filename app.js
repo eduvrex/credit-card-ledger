@@ -430,7 +430,7 @@ function chartMonths(plan, minimum) {
 }
 
 // Month-end balances as stairs down to zero. The answer color is used once: for the months with nothing owed.
-function buildStairsSVG({ plan, minimum }, width, height, today = todayAtMidnight()) {
+function buildStairsSVG({ plan, minimum, minimumPayment }, width, height, today = todayAtMidnight()) {
   if (!plan || width < 50) return "";
   const TOP = 26;
   const BOTTOM = 30;
@@ -460,7 +460,7 @@ function buildStairsSVG({ plan, minimum }, width, height, today = todayAtMidnigh
     const at = Math.round(span * 0.45);
     parts.push(`<path class="stairs__minimum" d="${stairs(minimumSteps)}"/>`);
     if (minimumSteps[at] !== undefined && width > 420) {
-      parts.push(`<text class="stairs__label" x="${x(at) + 8}" y="${y(minimumSteps[at - 1]) - 8}" font-size="${FONT}">Minimum only</text>`);
+      parts.push(`<text class="stairs__label" x="${x(at) + 8}" y="${y(minimumSteps[at - 1]) - 8}" font-size="${FONT}">Fixed ${formatCurrency(minimumPayment)} a month</text>`);
     }
   }
 
@@ -557,9 +557,9 @@ function renderPlan() {
     els.planAnswer.textContent = `In ${formatDuration(plan.months)}.`;
     notes.push(`You'd pay <strong>${formatCurrency(plan.totalInterest)}</strong> in interest and finish in ${formatPayoffMonth(plan.months)}.`);
     if (minimum && minimum.months === null) {
-      notes.push(`Paying only the ${formatCurrency(minimumPayment)} minimum would never clear these cards.`);
+      notes.push(`Paying a fixed ${formatCurrency(minimumPayment)} a month, today's minimums, would never clear these cards.`);
     } else if (monthsSaved > 0) {
-      notes.push(`Paying only the ${formatCurrency(minimumPayment)} minimum would take ${formatDuration(minimum.months)} and cost <strong>${formatCurrency(interestSaved)}</strong> more.`);
+      notes.push(`Paying a fixed ${formatCurrency(minimumPayment)} a month, today's minimums, would take ${formatDuration(minimum.months)} and cost <strong>${formatCurrency(interestSaved)}</strong> more.`);
     }
     const more = simulatePortfolioPayoff(budget + 50, "avalanche", targetUtil);
     const extra = more && more.months !== null ? roundAmount(plan.totalInterest - more.totalInterest) : 0;
@@ -604,8 +604,16 @@ function renderGoal(targetUtil) {
   els.useGoal.dataset.budget = budget ?? "";
 }
 
+// One card's interest for one month, rounded to the cent. Every payoff figure adds up these rounded charges,
+// so total paid minus the starting balance equals total interest once the balance is cleared.
+function monthlyCharge(balance, apr) {
+  // Work from whole cents. The tiny nudge stops an exact half cent being rounded down by binary noise.
+  const cents = Math.round(Number(balance || 0) * 100);
+  return Math.round(cents * Number(apr || 0) / 1200 + 1e-7) / 100;
+}
+
 function monthlyInterest(cards) {
-  return cards.reduce((sum, card) => sum + Number(card.balance || 0) * Number(card.apr || 0) / 1200, 0);
+  return roundAmount(cards.reduce((sum, card) => sum + monthlyCharge(card.balance, card.apr), 0));
 }
 
 /* The figures under the plan */
@@ -693,19 +701,18 @@ function getUtilizationGoals(cards) {
 function calcPayoff(balance, apr, monthlyPayment) {
   if (balance <= 0) return { months: 0, totalInterest: 0, schedule: [0] };
   if (monthlyPayment <= 0) return null;
-  const monthlyRate = (apr || 0) / 100 / 12;
   let b = balance;
   let totalInterest = 0;
   const schedule = [balance];
   for (let m = 0; m < 600; m++) {
-    const interest = b * monthlyRate;
+    const interest = monthlyCharge(b, apr);
     totalInterest += interest;
-    b = b + interest - monthlyPayment;
+    b = roundAmount(b + interest - monthlyPayment);
     if (b <= 0) {
       schedule.push(0);
-      return { months: m + 1, totalInterest: Math.round(totalInterest * 100) / 100, schedule };
+      return { months: m + 1, totalInterest: roundAmount(totalInterest), schedule };
     }
-    schedule.push(Math.round(b * 100) / 100);
+    schedule.push(b);
   }
   return null; // payment can't cover interest
 }
@@ -764,7 +771,7 @@ function simulatePortfolioPayoff(monthlyBudget, strategy, targetUtil, cardsInput
     let monthInterest = 0;
     for (const card of cards) {
       if (card.balance <= 0) continue;
-      const interest = card.balance * (card.apr / 100 / 12);
+      const interest = monthlyCharge(card.balance, card.apr);
       monthInterest += interest;
       totalInterest += interest;
       card.balance = roundAmount(card.balance + interest);
@@ -1260,7 +1267,7 @@ function describeOrderEffect(results, interestSaved) {
   const spread = roundAmount(Math.max(...costs) - Math.min(...costs));
   if (spread < 0.01) return "Not here. All three cost the same.";
   if (interestSaved !== null && interestSaved > spread * 3) {
-    return `A little. The order changes the total by ${formatCurrency(spread)}. Paying this much instead of the minimum changes it by ${formatCurrency(interestSaved)}.`;
+    return `A little. The order changes the total by ${formatCurrency(spread)}. Paying this much instead of a fixed minimum payment changes it by ${formatCurrency(interestSaved)}.`;
   }
   return `The order changes the total by ${formatCurrency(spread)}.`;
 }
