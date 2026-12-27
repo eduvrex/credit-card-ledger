@@ -2,6 +2,8 @@
 
 **When will I be debt-free, and what does it cost me to wait?** Enter your cards and a monthly payment, and the ledger answers both.
 
+The idea came from a friend, who was talking about building credit and thought a lot of people in the US were in debt.
+
 ![The ledger answering "In 7 months" for $600 a month on the demo cards, next to the three years that paying only the minimum would take](docs/screenshot.png)
 
 *The screenshot shows the built-in demo data. All names and amounts are made up.*
@@ -18,15 +20,13 @@ At $600 a month, the order you pay the cards in changes the total by $4.71. Payi
 
 It runs on your own computer: one Python file using only the standard library, a SQLite database and a plain JavaScript page. There is nothing to install and no build step.
 
-## Why stdlib-only and local-first
+## Why it uses only the standard library
 
-- **Your data stays private.** Balances and payment history are sensitive. The app runs on `127.0.0.1`, stores everything in one SQLite file and makes no outbound requests: no CDN, no web fonts, no analytics.
-- **It's easy to run.** Any Python 3.9+ install can run it without `pip install`, a virtualenv or `node_modules`.
-- **It's easy to own.** Backing up means copying one file. There are no third-party dependencies to update or audit.
+Balances and payment history are sensitive, so the app runs on `127.0.0.1`, keeps everything in one SQLite file and makes no outbound requests, not even for web fonts or analytics. Any Python 3.9+ install can run it without `pip install`, a virtualenv or `node_modules`, and there are no third-party packages to update or audit. To back it up, copy the one database file.
 
 ## Features
 
-- **The answer first:** how long until every balance is zero, the interest it costs, and how that compares with paying only the minimum. The chart draws both as stairs down to zero.
+- **Debt-free date:** how long until every balance is zero, the interest it costs, and how that compares with paying only the minimum. The chart draws both as stairs down to zero.
 - **Start from a date:** pick when you want to be done and it finds the smallest whole-dollar payment that gets you there.
 - **What to pay this month:** splits the payment across your cards and says why each one gets its share, in this order:
   1. overdue minimums
